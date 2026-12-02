@@ -233,6 +233,51 @@
                 }
             }
         },
+        "/vice/admin/analyses/{analysis-id}/resume": {
+            "post": {
+                "description": "Admin version of ResumeHandler, keyed by analysis ID.",
+                "summary": "Resumes a suspended VICE analysis",
+                "operationId": "admin-resume",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Analysis ID",
+                        "name": "analysis-id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "501": {
+                        "description": "Not Implemented",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/vice/admin/analyses/{analysis-id}/save-and-exit": {
             "post": {
                 "description": "Handles requests to save the output files in iRODS and\nthen exit. This version of the call operates based on the analysis ID and does\nnot require user information to be required by the caller. Otherwise, the docs\nfor SaveAndExitHandler apply here as well.",
@@ -295,6 +340,51 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/vice/admin/analyses/{analysis-id}/suspend": {
+            "post": {
+                "description": "Admin version of SuspendHandler, keyed by analysis ID.",
+                "summary": "Suspends a VICE analysis",
+                "operationId": "admin-suspend",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Analysis ID",
+                        "name": "analysis-id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "501": {
+                        "description": "Not Implemented",
                         "schema": {
                             "$ref": "#/definitions/common.ErrorResponse"
                         }
@@ -1652,6 +1742,51 @@
                 }
             }
         },
+        "/vice/{id}/resume": {
+            "post": {
+                "description": "Restores a suspended analysis from its checkpoint. An analysis that\nhas reached its time limit can't be resumed; extending its time limit\nresumes it.",
+                "summary": "Resumes a suspended VICE analysis",
+                "operationId": "resume",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "The external ID of the VICE analysis",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "The analysis isn't suspended or has reached its time limit",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "501": {
+                        "description": "The analysis's operator can't suspend analyses",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/vice/{id}/save-and-exit": {
             "post": {
                 "description": "Handles requests to save the output files in iRODS and then exit.\nThe exit portion will only occur if the save operation succeeds. The operation is\nperformed inside of a goroutine so that the caller isn't waiting for hours/days for\noutput file transfers to complete.",
@@ -1714,6 +1849,51 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/vice/{id}/suspend": {
+            "post": {
+                "description": "Checkpoints the analysis and frees its compute. Only analyses on an\noperator that supports suspension can be suspended.",
+                "summary": "Suspends a VICE analysis",
+                "operationId": "suspend",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "The external ID of the VICE analysis",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "The analysis can't be suspended in its current state",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "501": {
+                        "description": "The analysis's operator can't suspend analyses",
                         "schema": {
                             "$ref": "#/definitions/common.ErrorResponse"
                         }
@@ -2195,6 +2375,13 @@
                 },
                 "port": {
                     "type": "integer"
+                },
+                "state": {
+                    "description": "State and SuspendedAt carry the operator API's analysis state. Only\nlistings synthesized for operators other than vice-operator set them,\nsince vice-operator's analyses never suspend.",
+                    "type": "string"
+                },
+                "suspendedAt": {
+                    "type": "string"
                 },
                 "user": {
                     "type": "integer"
@@ -2749,6 +2936,14 @@
                         "$ref": "#/definitions/model.StepOutput"
                     }
                 },
+                "sensitive_environment": {
+                    "description": "SensitiveEnvironment holds EnvironmentVariable-typed parameter values\nthat were marked sensitive at app registration time (see the apps\nrepo's apps.persistence.parameters is_sensitive column).",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.StepEnvironment"
+                        }
+                    ]
+                },
                 "stderr": {
                     "type": "string"
                 },
@@ -3025,10 +3220,11 @@
                     "type": "integer"
                 },
                 "runningAnalyses": {
+                    "description": "RunningAnalyses counts analyses that currently consume compute;\nsuspended analyses are excluded.",
                     "type": "integer"
                 },
                 "specVersion": {
-                    "description": "SpecVersion is the maximum VICESpec wire-contract version this operator\ncan build. 0 (the zero value, also what pre-spec operators report) means\nthe operator does not support the spec path, so the scheduler must send\nit a legacy AnalysisBundle instead. See operatorclient.CurrentVICESpecVersion.",
+                    "description": "SpecVersion is the highest AnalysisSpec version the operator can build.\nDeprecated: kept for unversioned clients; v1 clients use\nInfo.SpecVersions.",
                     "type": "integer"
                 },
                 "supportedGPUModels": {
@@ -3229,6 +3425,13 @@
                 },
                 "port": {
                     "type": "integer"
+                },
+                "state": {
+                    "description": "State and SuspendedAt carry the operator API's analysis state. Only\nlistings synthesized for operators other than vice-operator set them,\nsince vice-operator's analyses never suspend.",
+                    "type": "string"
+                },
+                "suspendedAt": {
+                    "type": "string"
                 },
                 "user": {
                     "type": "integer"

@@ -280,10 +280,10 @@ func TestAdminCanonicalURLHandler(t *testing.T) {
 	})
 }
 
-// TestFindOperatorForSubdomain_PrefersDeploymentMatch ensures that when one
-// operator reports the deployment and others don't, the deployment-bearing
-// operator is selected even if it isn't first in the list.
-func TestFindOperatorForSubdomain_PrefersDeploymentMatch(t *testing.T) {
+// TestFindAnalysisBySubdomain_PrefersOwner ensures that when one operator
+// lists the analysis and others don't, the listing operator is selected even
+// if it isn't first in the list.
+func TestFindAnalysisBySubdomain_PrefersOwner(t *testing.T) {
 	empty := newFakeOperator(t, "first", nil)
 	owner := newFakeOperator(t, "second", []reporting.DeploymentInfo{
 		{MetaInfo: reporting.MetaInfo{Name: "vice-a1"}},
@@ -294,9 +294,8 @@ func TestFindOperatorForSubdomain_PrefersDeploymentMatch(t *testing.T) {
 		owner.summary(nil),
 	})
 
-	client, opErrs, err := h.findOperatorForSubdomain(context.Background(), "a1")
-	require.NoError(t, err)
+	match, opErrs := h.findAnalysisBySubdomain(context.Background(), "a1")
 	assert.Empty(t, opErrs)
-	require.NotNil(t, client)
-	assert.Equal(t, owner.id, client.ID())
+	require.NotNil(t, match)
+	assert.Equal(t, owner.id, match.client.ID())
 }

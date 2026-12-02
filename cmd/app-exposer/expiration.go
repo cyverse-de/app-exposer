@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"time"
 
 	"github.com/cyverse-de/app-exposer/db"
 	"github.com/cyverse-de/app-exposer/expiration"
@@ -39,17 +38,14 @@ func startExpirationWorker(
 	dbase *db.Database,
 	scheduler *operatorclient.Scheduler,
 	jobStatusURL string,
-	sweepInterval, expiryWarning time.Duration,
+	init expiration.Init,
 ) {
 	worker := expiration.New(
 		dbase,
 		buildNotifier(c),
 		scheduler,
 		incluster.NewJSLPublisher(jobStatusURL),
-		expiration.Init{
-			SweepInterval: sweepInterval,
-			ExpiryWarning: expiryWarning,
-		},
+		init,
 	)
 	go worker.Run(ctx)
 

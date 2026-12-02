@@ -313,6 +313,14 @@ definitions:
         type: string
       port:
         type: integer
+      state:
+        description: |-
+          State and SuspendedAt carry the operator API's analysis state. Only
+          listings synthesized for operators other than vice-operator set them,
+          since vice-operator's analyses never suspend.
+        type: string
+      suspendedAt:
+        type: string
       user:
         type: integer
       userID:
@@ -745,6 +753,13 @@ definitions:
         items:
           $ref: '#/definitions/model.StepOutput'
         type: array
+      sensitive_environment:
+        allOf:
+        - $ref: '#/definitions/model.StepEnvironment'
+        description: |-
+          SensitiveEnvironment holds EnvironmentVariable-typed parameter values
+          that were marked sensitive at app registration time (see the apps
+          repo's apps.persistence.parameters is_sensitive column).
       stderr:
         type: string
       stdin:
@@ -928,13 +943,15 @@ definitions:
       maxAnalyses:
         type: integer
       runningAnalyses:
+        description: |-
+          RunningAnalyses counts analyses that currently consume compute;
+          suspended analyses are excluded.
         type: integer
       specVersion:
         description: |-
-          SpecVersion is the maximum VICESpec wire-contract version this operator
-          can build. 0 (the zero value, also what pre-spec operators report) means
-          the operator does not support the spec path, so the scheduler must send
-          it a legacy AnalysisBundle instead. See operatorclient.CurrentVICESpecVersion.
+          SpecVersion is the highest AnalysisSpec version the operator can build.
+          Deprecated: kept for unversioned clients; v1 clients use
+          Info.SpecVersions.
         type: integer
       supportedGPUModels:
         items:
@@ -1074,6 +1091,14 @@ definitions:
         type: string
       port:
         type: integer
+      state:
+        description: |-
+          State and SuspendedAt carry the operator API's analysis state. Only
+          listings synthesized for operators other than vice-operator set them,
+          since vice-operator's analyses never suspend.
+        type: string
+      suspendedAt:
+        type: string
       user:
         type: integer
       userID:
@@ -11817,6 +11842,39 @@ paths:
           schema:
             $ref: '#/definitions/common.ErrorResponse'
       summary: Terminates a VICE analysis
+  /vice/{id}/resume:
+    post:
+      description: |-
+        Restores a suspended analysis from its checkpoint. An analysis that
+        has reached its time limit can't be resumed; extending its time limit
+        resumes it.
+      operationId: resume
+      parameters:
+      - description: The external ID of the VICE analysis
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "409":
+          description: The analysis isn't suspended or has reached its time limit
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "501":
+          description: The analysis's operator can't suspend analyses
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+      summary: Resumes a suspended VICE analysis
   /vice/{id}/save-and-exit:
     post:
       description: |-
@@ -11869,6 +11927,38 @@ paths:
           schema:
             $ref: '#/definitions/common.ErrorResponse'
       summary: Triggers output uploads from an analysis
+  /vice/{id}/suspend:
+    post:
+      description: |-
+        Checkpoints the analysis and frees its compute. Only analyses on an
+        operator that supports suspension can be suspended.
+      operationId: suspend
+      parameters:
+      - description: The external ID of the VICE analysis
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "409":
+          description: The analysis can't be suspended in its current state
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "501":
+          description: The analysis's operator can't suspend analyses
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+      summary: Suspends a VICE analysis
   /vice/admin/{host}/canonical-url:
     get:
       description: |-
@@ -12039,6 +12129,36 @@ paths:
           schema:
             $ref: '#/definitions/common.ErrorResponse'
       summary: Returns external ID
+  /vice/admin/analyses/{analysis-id}/resume:
+    post:
+      description: Admin version of ResumeHandler, keyed by analysis ID.
+      operationId: admin-resume
+      parameters:
+      - description: Analysis ID
+        in: path
+        name: analysis-id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "501":
+          description: Not Implemented
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+      summary: Resumes a suspended VICE analysis
   /vice/admin/analyses/{analysis-id}/save-and-exit:
     post:
       description: |-
@@ -12091,6 +12211,36 @@ paths:
           schema:
             $ref: '#/definitions/common.ErrorResponse'
       summary: Administratively trigger output file uploads from an analysis
+  /vice/admin/analyses/{analysis-id}/suspend:
+    post:
+      description: Admin version of SuspendHandler, keyed by analysis ID.
+      operationId: admin-suspend
+      parameters:
+      - description: Analysis ID
+        in: path
+        name: analysis-id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "501":
+          description: Not Implemented
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+      summary: Suspends a VICE analysis
   /vice/admin/analyses/{analysis-id}/time-limit:
     get:
       description: Gets an analysis's time limit without requiring user info.

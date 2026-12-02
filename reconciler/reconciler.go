@@ -13,8 +13,8 @@ import (
 	"github.com/cyverse-de/app-exposer/common"
 	"github.com/cyverse-de/app-exposer/constants"
 	"github.com/cyverse-de/app-exposer/db"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorclient"
-	"github.com/cyverse-de/app-exposer/reporting"
 	"github.com/cyverse-de/messaging/v12"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
@@ -336,7 +336,7 @@ func (r *Reconciler) ReconcileNext(ctx context.Context) error {
 		}
 
 		// Fetch bulk status from operator.
-		info, err := client.Listing(ctx, nil)
+		analyses, err := client.ListAnalyses(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("listing analyses from %q: %w", op.Name, err)
 		}
@@ -349,13 +349,13 @@ func (r *Reconciler) ReconcileNext(ctx context.Context) error {
 		// the next reconcile tick instead of making the failing analysis
 		// wait until the next full 30s cycle.
 		var analysisErrs []error
-		for _, pod := range info.Pods {
-			log.Debugf("reconciling analysis %s", pod.AnalysisID)
-			if err := r.reconcileAnalysis(ctx, tx, pod); err != nil {
-				log.Errorf("failed to reconcile analysis %s: %v", pod.AnalysisID, err)
-				analysisErrs = append(analysisErrs, fmt.Errorf("analysis %s: %w", pod.AnalysisID, err))
+		for _, a := range analyses {
+			log.Debugf("reconciling analysis %s", a.AnalysisID)
+			if err := r.reconcileAnalysis(ctx, tx, a); err != nil {
+				log.Errorf("failed to reconcile analysis %s: %v", a.AnalysisID, err)
+				analysisErrs = append(analysisErrs, fmt.Errorf("analysis %s: %w", a.AnalysisID, err))
 			} else {
-				log.Infof("reconciled analysis %s", pod.AnalysisID)
+				log.Infof("reconciled analysis %s", a.AnalysisID)
 			}
 		}
 
@@ -366,22 +366,44 @@ func (r *Reconciler) ReconcileNext(ctx context.Context) error {
 	})
 }
 
-func (r *Reconciler) reconcileAnalysis(ctx context.Context, tx *sqlx.Tx, pod reporting.PodInfo) error {
-	// Skip pods missing the labels that identify them as a DE analysis —
+// jobStatusForState maps an operator analysis state onto the DE job status.
+// Suspension is invisible to the DE, so suspended-like states read as Running.
+// ok is false for stopping, which is transient and carries no new status.
+func jobStatusForState(s opapi.AnalysisState) (status messaging.JobState, ok bool) {
+	switch {
+	case s == opapi.StatePending || s == opapi.StateStarting:
+		return messaging.SubmittedState, true
+	case s == opapi.StateRunning || s.IsSuspendedLike():
+		return messaging.RunningState, true
+	case s == opapi.StateCompleted:
+		return messaging.SucceededState, true
+	case s == opapi.StateFailed:
+		return messaging.FailedState, true
+	default:
+		return "", false
+	}
+}
+
+func (r *Reconciler) reconcileAnalysis(ctx context.Context, tx *sqlx.Tx, a opapi.Analysis) error {
+	// Skip analyses missing the identifiers that make them a DE analysis —
 	// these may belong to a different system or predate label population.
-	// The label check is the "is this one of ours" gate; everything past
-	// here is treated as a DE analysis we own status for.
-	if pod.AnalysisID == "" || pod.ExternalID == "" {
-		log.Debugf("pod %s missing analysis-id or external-id label, skipping", pod.Name)
+	// This is the "is this one of ours" gate; everything past here is
+	// treated as a DE analysis we own status for.
+	if a.AnalysisID == "" || a.ExternalID == "" {
+		log.Debugf("analysis %q (external %q) missing an identifier, skipping", a.AnalysisID, a.ExternalID)
 		return nil
 	}
 
-	clusterStatus := common.MapPodPhaseToStatus(pod.Phase)
+	clusterStatus, ok := jobStatusForState(a.State)
+	if !ok {
+		log.Debugf("analysis %s is %s; leaving its status alone", a.AnalysisID, a.State)
+		return nil
+	}
 
 	// Compare against the most recent job_status_updates row rather than
 	// the jobs table — there can be lag between recording a status update
 	// and propagating it to jobs.
-	dbStatus, err := r.db.GetLatestStatusByExternalID(ctx, tx, pod.ExternalID)
+	dbStatus, err := r.db.GetLatestStatusByExternalID(ctx, tx, a.ExternalID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		// No prior status row. Probable cause: the analysis never reached
@@ -393,15 +415,22 @@ func (r *Reconciler) reconcileAnalysis(ctx context.Context, tx *sqlx.Tx, pod rep
 		// subsequent ticks then fall through to the normal
 		// change-detection path.
 		log.Infof("analysis %s (external %s) has no prior status; recording initial %s from cluster",
-			pod.AnalysisID, pod.ExternalID, clusterStatus)
-		return r.recordStatusUpdate(ctx, tx, pod.ExternalID, clusterStatus, pod.Message)
+			a.AnalysisID, a.ExternalID, clusterStatus)
+		return r.recordStatusUpdate(ctx, tx, a.ExternalID, clusterStatus, a.StateMessage)
 	case err != nil:
 		return err
 	}
 
+	// An analysis that is restarting or failing readiness reports
+	// pending/starting again; that must not walk a Running job back to
+	// Submitted.
+	if clusterStatus == messaging.SubmittedState && dbStatus == messaging.RunningState {
+		return nil
+	}
+
 	if clusterStatus != dbStatus {
-		log.Infof("analysis %s status change: %s -> %s (cluster truth)", pod.AnalysisID, dbStatus, clusterStatus)
-		return r.recordStatusUpdate(ctx, tx, pod.ExternalID, clusterStatus, pod.Message)
+		log.Infof("analysis %s status change: %s -> %s (cluster truth)", a.AnalysisID, dbStatus, clusterStatus)
+		return r.recordStatusUpdate(ctx, tx, a.ExternalID, clusterStatus, a.StateMessage)
 	}
 
 	return nil

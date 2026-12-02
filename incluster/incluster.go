@@ -24,17 +24,17 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/cyverse-de/model/v10"
-	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/typed/apis/v1"
 )
 
-const otelName = "github.com/cyverse-de/app-exposer/incluster"
-
 var log = common.Log
-var httpClient = http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
+
+// httpClientTimeout bounds calls to the apps service and job-status-listener.
+const httpClientTimeout = 30 * time.Second
+
+var httpClient = http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport), Timeout: httpClientTimeout}
 
 // Init contains configuration for configuring an *Incluster.
 type Init struct {
@@ -95,107 +95,16 @@ func (i *Incluster) SetScheduler(s *operatorclient.Scheduler) {
 	i.quotaEnforcer.SetScheduler(s)
 }
 
-// UpsertExcludesConfigMap uses the Job passed in to assemble the ConfigMap
-// containing the files that should not be uploaded to iRODS. It then calls
-// the k8s API to create the ConfigMap if it does not already exist or to
-// update it if it does.
-func (i *Incluster) UpsertExcludesConfigMap(ctx context.Context, job *model.Job) error {
-	excludesCM, err := i.excludesConfigMap(ctx, job)
-	if err != nil {
-		return err
-	}
-
-	cmclient := i.clientset.CoreV1().ConfigMaps(i.ViceNamespace)
-
-	_, err = cmclient.Get(ctx, excludesConfigMapName(job), metav1.GetOptions{})
-	if err != nil {
-		log.Info(err)
-		_, err = cmclient.Create(ctx, excludesCM, metav1.CreateOptions{})
-		if err != nil {
-			return err
-		}
-	} else {
-		_, err = cmclient.Update(ctx, excludesCM, metav1.UpdateOptions{})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// UpsertInputPathListConfigMap uses the Job passed in to assemble the ConfigMap
-// containing the path list of files to download from iRODS for the VICE analysis.
-// It then uses the k8s API to create the ConfigMap if it does not already exist or to
-// update it if it does.
-func (i *Incluster) UpsertInputPathListConfigMap(ctx context.Context, job *model.Job) error {
-	inputCM, err := i.inputPathListConfigMap(ctx, job)
-	if err != nil {
-		return err
-	}
-
-	cmclient := i.clientset.CoreV1().ConfigMaps(i.ViceNamespace)
-
-	_, err = cmclient.Get(ctx, inputPathListConfigMapName(job), metav1.GetOptions{})
-	if err != nil {
-		_, err = cmclient.Create(ctx, inputCM, metav1.CreateOptions{})
-		if err != nil {
-			return err
-		}
-	} else {
-		_, err = cmclient.Update(ctx, inputCM, metav1.UpdateOptions{})
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// GetMillicoresFromDeployment extracts the CPU limit from the analysis
-// container in the given Deployment and converts it to millicores.
-func GetMillicoresFromDeployment(deployment *appsv1.Deployment) (*apd.Decimal, error) {
-	var (
-		analysisContainer *apiv1.Container
-		millicores        *apd.Decimal
-		millicoresString  string
-		err               error
-	)
-	containers := deployment.Spec.Template.Spec.Containers
-
-	found := false
-
-	for _, container := range containers {
-		if container.Name == constants.AnalysisContainerName {
-			analysisContainer = &container
-			found = true
-			break
-		}
-	}
-
-	if !found {
-		return nil, errors.New("could not find the analysis container in the deployment")
-	}
-
-	cpuQty, ok := analysisContainer.Resources.Limits[apiv1.ResourceCPU]
+// MillicoresFromRequirements converts the CPU limit in an analysis
+// container's resource requirements to millicores.
+func MillicoresFromRequirements(req *apiv1.ResourceRequirements) (*apd.Decimal, error) {
+	cpuQty, ok := req.Limits[apiv1.ResourceCPU]
 	if !ok {
 		return nil, errors.New("analysis container has no CPU limit set")
 	}
-	millicoresString = cpuQty.ToUnstructured().(string)
 
-	millicores, _, err = apd.NewFromString(millicoresString)
-	if err != nil {
-		return nil, err
-	}
-
-	millicoresPerCPU := apd.New(1000, 0)
-
-	_, err = apd.BaseContext.Mul(millicores, millicores, millicoresPerCPU)
-	if err != nil {
-		return nil, err
-	}
-
+	millicores := apd.New(cpuQty.MilliValue(), 0)
 	log.Debugf("%s millicores reservation found", millicores.String())
-
 	return millicores, nil
 }
 
@@ -206,13 +115,22 @@ func GetMillicoresFromDeployment(deployment *appsv1.Deployment) (*apd.Decimal, e
 // returned an epoch off by the difference between the two — seven hours on a US
 // deployment against a UTC database. plannedEndEpoch converts it correctly.
 
+// updateTimeLimitSQL extends from the later of the current limit and now
+// ($4), so extending an analysis that was suspended at its limit long ago
+// leaves it with time to run rather than a limit still in the past. A NULL
+// limit stays NULL (GREATEST would otherwise skip it and invent one), and the
+// old limit is returned too. $4 is cast with ::timestamp for the reason given
+// in db/timestamps.go.
 const updateTimeLimitSQL = `
 	UPDATE ONLY jobs
-	   SET planned_end_date = old_value.planned_end_date + interval '1 second' * $3
+	   SET planned_end_date = CASE
+	           WHEN old_value.planned_end_date IS NULL THEN NULL
+	           ELSE GREATEST(old_value.planned_end_date, $4::timestamp) + interval '1 second' * $3
+	       END
 	  FROM (SELECT planned_end_date FROM jobs WHERE id = $2) AS old_value
 	 WHERE jobs.id = $2
 	   AND jobs.user_id = $1
- RETURNING jobs.planned_end_date
+ RETURNING jobs.planned_end_date, old_value.planned_end_date
 `
 
 const getTimeLimitSQL = `
@@ -270,8 +188,9 @@ func (i *Incluster) GetTimeLimit(ctx context.Context, userID string, id constant
 }
 
 // UpdateTimeLimit extends the planned end date for the given analysis by the
-// configured time limit extension duration and returns the new epoch value.
-func (i *Incluster) UpdateTimeLimit(ctx context.Context, user string, id constants.AnalysisID) (*TimeLimit, error) {
+// configured time limit extension duration and returns the new epoch value. It
+// also reports whether the analysis had already passed its old limit.
+func (i *Incluster) UpdateTimeLimit(ctx context.Context, user string, id constants.AnalysisID) (*TimeLimit, bool, error) {
 	var (
 		err    error
 		userID string
@@ -282,22 +201,24 @@ func (i *Incluster) UpdateTimeLimit(ctx context.Context, user string, id constan
 	}
 
 	if err = i.db.QueryRowContext(ctx, getUserIDSQL, user).Scan(&userID); err != nil {
-		return nil, errors.Wrapf(err, "error looking user ID for %s", user)
+		return nil, false, errors.Wrapf(err, "error looking user ID for %s", user)
 	}
 
-	var plannedEnd sql.NullTime
-	if err = i.db.QueryRowContext(ctx, updateTimeLimitSQL, userID, id, i.TimeLimitExtensionSeconds).Scan(&plannedEnd); err != nil {
-		return nil, errors.Wrapf(err, "error extending time limit for user %s on analysis %s", userID, id)
+	var plannedEnd, oldPlannedEnd sql.NullTime
+	now := time.Now()
+	if err = i.db.QueryRowContext(ctx, updateTimeLimitSQL, userID, id, i.TimeLimitExtensionSeconds, now).Scan(&plannedEnd, &oldPlannedEnd); err != nil {
+		return nil, false, errors.Wrapf(err, "error extending time limit for user %s on analysis %s", userID, id)
 	}
 
 	retval := &TimeLimit{}
 	epoch, ok := plannedEndEpoch(plannedEnd)
 	if !ok {
-		return nil, fmt.Errorf("the time limit for analysis %s was null after extension", id)
+		return nil, false, fmt.Errorf("analysis %s has no time limit to extend; its planned end date is set at launch and may not have been recorded yet", id)
 	}
 	retval.TimeLimit = fmt.Sprintf("%d", epoch)
 
-	return retval, nil
+	wasExpired := oldPlannedEnd.Valid && db.InLocalZone(&oldPlannedEnd.Time).Before(now)
+	return retval, wasExpired, nil
 }
 
 // isUserInBypassWhitelist checks if the given username is in the resource tracking bypass whitelist.

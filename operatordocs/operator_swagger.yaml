@@ -151,14 +151,14 @@ definitions:
     properties:
       results:
         items:
-          $ref: '#/definitions/operator.ImageCacheResult'
+          $ref: '#/definitions/v1.ImageCacheResult'
         type: array
     type: object
   operator.ImageCacheListResponse:
     properties:
       images:
         items:
-          $ref: '#/definitions/operator.ImageCacheStatus'
+          $ref: '#/definitions/v1.ImageCacheStatus'
         type: array
     type: object
   operator.ImageCacheRequest:
@@ -167,17 +167,6 @@ definitions:
         items:
           type: string
         type: array
-    type: object
-  operator.ImageCacheResult:
-    properties:
-      error:
-        description: present only when status is "error"
-        type: string
-      image:
-        type: string
-      status:
-        description: '"ok" or "error"'
-        type: string
     type: object
   operator.ImageCacheStatus:
     properties:
@@ -230,18 +219,11 @@ definitions:
           type: string
         type: array
     type: object
-  operatorclient.ActiveSession:
-    properties:
-      session_id:
-        type: string
-      username:
-        type: string
-    type: object
   operatorclient.ActiveSessionsResponse:
     properties:
       sessions:
         items:
-          $ref: '#/definitions/operatorclient.ActiveSession'
+          $ref: '#/definitions/v1.ActiveSession'
         type: array
     type: object
   operatorclient.AnalysisBundle:
@@ -301,13 +283,15 @@ definitions:
       maxAnalyses:
         type: integer
       runningAnalyses:
+        description: |-
+          RunningAnalyses counts analyses that currently consume compute;
+          suspended analyses are excluded.
         type: integer
       specVersion:
         description: |-
-          SpecVersion is the maximum VICESpec wire-contract version this operator
-          can build. 0 (the zero value, also what pre-spec operators report) means
-          the operator does not support the spec path, so the scheduler must send
-          it a legacy AnalysisBundle instead. See operatorclient.CurrentVICESpecVersion.
+          SpecVersion is the highest AnalysisSpec version the operator can build.
+          Deprecated: kept for unversioned clients; v1 clients use
+          Info.SpecVersions.
         type: integer
       supportedGPUModels:
         items:
@@ -320,51 +304,6 @@ definitions:
         description: bytes
         type: integer
     type: object
-  operatorclient.ContainerSpec:
-    properties:
-      arguments:
-        items:
-          type: string
-        type: array
-      entryPoint:
-        type: string
-      image:
-        type: string
-      ports:
-        items:
-          type: integer
-        type: array
-      tag:
-        type: string
-      uid:
-        type: integer
-      workingDir:
-        description: raw; empty means use the image's WORKDIR. The working-dir volume
-          still mounts at /de-app-work.
-        type: string
-    type: object
-  operatorclient.GPUSpec:
-    properties:
-      count:
-        description: resolved from MinGPUs/MaxGPUs (or legacy /dev/nvidia*)
-        type: integer
-      models:
-        description: canonical GFD names, e.g. "NVIDIA-A10G"; empty = any
-        items:
-          type: string
-        type: array
-      vendor:
-        description: canonical GPUVendorNvidia | GPUVendorAMD; empty defaults to nvidia
-        type: string
-    type: object
-  operatorclient.InputSpec:
-    properties:
-      irodsPath:
-        type: string
-      type:
-        description: fileinput | multifileselector | folderinput
-        type: string
-    type: object
   operatorclient.LogoutUserRequest:
     properties:
       username:
@@ -375,42 +314,12 @@ definitions:
       sessions_invalidated:
         type: integer
     type: object
-  operatorclient.MetadataAVU:
-    properties:
-      attribute:
-        type: string
-      unit:
-        type: string
-      value:
-        type: string
-    type: object
   operatorclient.PodsResponse:
     properties:
       pods:
         items:
           $ref: '#/definitions/operatorclient.StatusPod'
         type: array
-    type: object
-  operatorclient.ResourceSpec:
-    properties:
-      maxCPUCores:
-        description: model MaxCPUCores (limit)
-        type: number
-      maxMemoryBytes:
-        description: model MemoryLimit (limit)
-        type: integer
-      minCPUCores:
-        description: model MinCPUCores (request)
-        type: number
-      minDiskBytes:
-        description: model MinDiskSpace; sizes the working-dir PVC
-        type: integer
-      minMemoryBytes:
-        description: model MinMemoryLimit (request)
-        type: integer
-      sharedMemoryBytes:
-        description: resolved /dev/shm device; nil when none
-        type: integer
     type: object
   operatorclient.StatusDeployment:
     properties:
@@ -448,10 +357,8 @@ definitions:
     properties:
       analysisID:
         description: |-
-          Identity & labels. These populate the fixed label set the operator
-          stamps on every resource (the old jobInfo.JobLabels assembly). The
-          "subdomain" label is not carried — the operator recomputes it from
-          UserID + ExternalID via the shared common.Subdomain.
+          Identity. The subdomain is not carried; operators recompute it from
+          UserID + ExternalID via common.Subdomain.
         type: string
       appID:
         type: string
@@ -459,10 +366,10 @@ definitions:
         type: string
       container:
         allOf:
-        - $ref: '#/definitions/operatorclient.ContainerSpec'
+        - $ref: '#/definitions/v1.ContainerSpec'
         description: |-
-          The interactive analysis container. VICE is single-step by invariant,
-          so this is one container, not a list.
+          Container is the interactive analysis container. VICE is single-step by
+          invariant, so this is one container, not a list.
       environment:
         additionalProperties:
           type: string
@@ -470,7 +377,7 @@ definitions:
         type: object
       excludeArguments:
         description: ExcludeArguments is the resolved model.Job.ExcludeArguments()
-          for the job
+          for the job.
         items:
           type: string
         type: array
@@ -478,61 +385,62 @@ definitions:
         description: job.InvocationID; basis for resource names
         type: string
       fileMetadata:
-        description: |-
-          FileMetadata is the list of metadata triples to be added to uploaded
-          files by porklock
+        description: FileMetadata is applied to uploaded output files.
         items:
-          $ref: '#/definitions/operatorclient.MetadataAVU'
+          $ref: '#/definitions/v1.MetadataAVU'
         type: array
       gpu:
-        $ref: '#/definitions/operatorclient.GPUSpec'
+        $ref: '#/definitions/v1.GPUSpec'
       inputPathListPaths:
         description: |-
-          InputPathListPaths is the ticketless subset of the input list used
-          to build the input-path-list ConfigMap
+          InputPathListPaths is the ticketless subset of the input list that file
+          transfers stage into the analysis.
         items:
           type: string
         type: array
       inputs:
-        description: Inputs is the full input list used to build CSI volume mappings
+        description: Inputs is the full input list.
         items:
-          $ref: '#/definitions/operatorclient.InputSpec'
+          $ref: '#/definitions/v1.InputSpec'
         type: array
       jobName:
-        description: job.Name; label "analysis-name"; required, non-empty
+        description: job.Name; required, non-empty
         type: string
       mountDataStore:
         description: |-
-          MountDataStore specifies whether the operator should create iRODS
-          mounts with the CSI driver, when supported, or if the user prefers
-          data transfer to be handled by separate data staging and archiving
-          steps.
+          MountDataStore is a preference: mount the Data Store into the analysis
+          when the operator supports it (Features.DataStoreMount), otherwise stage
+          inputs and outputs with file transfers.
         type: boolean
       outputDirectory:
         description: OutputDirectory is the resolved model.Job.OutputDirectory() for
-          the job
+          the job.
         type: string
       resources:
         allOf:
-        - $ref: '#/definitions/operatorclient.ResourceSpec'
+        - $ref: '#/definitions/v1.ResourceSpec'
         description: |-
-          Resource asks (raw; the operator applies its own default/clamp policy)
-          and GPU request. GPU is nil when the analysis requests no GPU.
+          Resources are raw asks; the operator applies its own default/clamp
+          policy. GPU is nil when the analysis requests no GPU.
       specVersion:
-        description: |-
-          SpecVersion identifies the wire-contract version. See
-          CurrentVICESpecVersion. The operator rejects versions it cannot build.
+        description: SpecVersion identifies the wire-contract version. See CurrentSpecVersion.
         type: integer
       submitter:
-        description: raw username; operator applies UserSuffix
+        description: raw username; the operator applies its user suffix
         type: string
+      suspend:
+        allOf:
+        - $ref: '#/definitions/v1.SuspendSpec'
+        description: |-
+          Suspend configures automatic suspension. Nil means the operator's
+          default; operators whose Features.Suspend is false ignore it.
       userHome:
-        description: UserHome is the resolved iRODS home directory for the user
+        description: UserHome is the resolved iRODS home directory for the user.
         type: string
       userID:
         type: string
       userLoginIP:
-        description: resolved via Apps.GetUserIP — the only DB-derived input
+        description: resolved via Apps.GetUserIP
         type: string
     type: object
   reporting.ConfigMapInfo:
@@ -994,6 +902,13 @@ definitions:
         description: |-
           volumeID is unique ID of the persistent disk resource in AWS (Amazon EBS volume).
           More info: https://kubernetes.io/docs/concepts/storage/volumes#awselasticblockstore
+        type: string
+    type: object
+  v1.ActiveSession:
+    properties:
+      session_id:
+        type: string
+      username:
         type: string
     type: object
   v1.Affinity:
@@ -2192,6 +2107,28 @@ definitions:
     x-enum-varnames:
     - ContainerRestartRuleOnExitCodesOpIn
     - ContainerRestartRuleOnExitCodesOpNotIn
+  v1.ContainerSpec:
+    properties:
+      arguments:
+        items:
+          type: string
+        type: array
+      entryPoint:
+        type: string
+      image:
+        type: string
+      ports:
+        items:
+          type: integer
+        type: array
+      tag:
+        type: string
+      uid:
+        type: integer
+      workingDir:
+        description: empty means use the image's WORKDIR
+        type: string
+    type: object
   v1.ContainerState:
     properties:
       running:
@@ -3358,6 +3295,20 @@ definitions:
           More info: https://kubernetes.io/docs/concepts/storage/volumes#gcepersistentdisk
           +optional
         type: boolean
+    type: object
+  v1.GPUSpec:
+    properties:
+      count:
+        description: resolved from MinGPUs/MaxGPUs
+        type: integer
+      models:
+        description: canonical GFD names, e.g. "NVIDIA-A10G"; empty = any
+        items:
+          type: string
+        type: array
+      vendor:
+        description: GPUVendorNvidia | GPUVendorAMD; empty defaults to nvidia
+        type: string
     type: object
   v1.GRPCAction:
     properties:
@@ -5499,6 +5450,31 @@ definitions:
           is other than default (typically TCP ports 860 and 3260).
         type: string
     type: object
+  v1.ImageCacheResult:
+    properties:
+      error:
+        description: present only when status is "error"
+        type: string
+      image:
+        type: string
+      status:
+        description: '"ok" or "error"'
+        type: string
+    type: object
+  v1.ImageCacheStatus:
+    properties:
+      desired:
+        type: integer
+      id:
+        type: string
+      image:
+        type: string
+      ready:
+        type: integer
+      status:
+        description: '"ready", "pulling", "cached-with-errors", "error"'
+        type: string
+    type: object
   v1.ImageVolumeSource:
     properties:
       pullPolicy:
@@ -5582,6 +5558,14 @@ definitions:
         description: |-
           port of the referenced service. A port name or port number
           is required for a IngressServiceBackend.
+    type: object
+  v1.InputSpec:
+    properties:
+      irodsPath:
+        type: string
+      type:
+        description: fileinput | multifileselector | folderinput
+        type: string
     type: object
   v1.KeyToPath:
     properties:
@@ -5872,6 +5856,15 @@ definitions:
     x-enum-varnames:
     - ManagedFieldsOperationApply
     - ManagedFieldsOperationUpdate
+  v1.MetadataAVU:
+    properties:
+      attribute:
+        type: string
+      unit:
+        type: string
+      value:
+        type: string
+    type: object
   v1.ModifyVolumeStatus:
     properties:
       status:
@@ -8690,6 +8683,27 @@ definitions:
     x-enum-varnames:
     - NotRequired
     - RestartContainer
+  v1.ResourceSpec:
+    properties:
+      maxCPUCores:
+        description: limit
+        type: number
+      maxMemoryBytes:
+        description: limit
+        type: integer
+      minCPUCores:
+        description: request
+        type: number
+      minDiskBytes:
+        description: sizes the working directory
+        type: integer
+      minMemoryBytes:
+        description: request
+        type: integer
+      sharedMemoryBytes:
+        description: /dev/shm size; nil when none
+        type: integer
+    type: object
   v1.ResourceStatus:
     properties:
       name:
@@ -10073,6 +10087,14 @@ definitions:
     x-enum-varnames:
     - SupplementalGroupsPolicyMerge
     - SupplementalGroupsPolicyStrict
+  v1.SuspendSpec:
+    properties:
+      idleTimeoutSeconds:
+        description: |-
+          IdleTimeoutSeconds is how long an analysis may go without user traffic
+          before the operator suspends it. 0 disables idle suspension.
+        type: integer
+    type: object
   v1.Sysctl:
     properties:
       name:

@@ -101,9 +101,13 @@ type Operator struct {
 	caBundleConfigMap       string // ConfigMap in namespace holding the CA vice-proxy trusts; empty leaves the image's trust store alone.
 	caBundleKey             string
 	// disableSpecLaunch turns off the operator-side spec build path: the
-	// operator advertises SpecVersion 0 (so app-exposer routes it a legacy
-	// bundle) and rejects direct spec launches. The per-operator rollback lever.
+	// operator advertises no spec versions in /capacity or /v1/info (so
+	// app-exposer routes it a legacy bundle) and rejects direct spec launches.
+	// The per-operator rollback lever.
 	disableSpecLaunch bool
+
+	// clusterName identifies this cluster in /v1/info.
+	clusterName string
 }
 
 // OperatorOptions aggregates everything NewOperator needs. Held as a
@@ -147,6 +151,7 @@ type OperatorOptions struct {
 	CABundleConfigMap       string // ConfigMap in Namespace holding the CA vice-proxy trusts; empty leaves the image's trust store alone.
 	CABundleKey             string
 	DisableSpecLaunch       bool
+	ClusterName             string // Identifies this cluster in /v1/info; empty means unnamed.
 }
 
 // Validate confirms the wiring-critical fields are present. The caller
@@ -219,6 +224,7 @@ func NewOperator(opts OperatorOptions) (*Operator, error) {
 		caBundleConfigMap:       opts.CABundleConfigMap,
 		caBundleKey:             opts.CABundleKey,
 		disableSpecLaunch:       opts.DisableSpecLaunch,
+		clusterName:             opts.ClusterName,
 	}, nil
 }
 
@@ -479,6 +485,16 @@ func (o *Operator) HandleLaunchSpec(c echo.Context) error {
 	if err := c.Bind(&spec); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
+	if err := o.launchFromSpec(ctx, &spec); err != nil {
+		return err
+	}
+	return c.JSON(http.StatusCreated, map[string]string{"analysisID": string(spec.AnalysisID)})
+}
+
+// launchFromSpec validates spec, checks capacity, builds the analysis's k8s
+// objects, and applies them. Errors are *echo.HTTPError values carrying the
+// status the caller should return.
+func (o *Operator) launchFromSpec(ctx context.Context, spec *operatorclient.VICESpec) error {
 	if err := spec.Validate(); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -504,7 +520,7 @@ func (o *Operator) HandleLaunchSpec(c echo.Context) error {
 	log.Infof("launching analysis %s from spec", spec.AnalysisID)
 
 	cfg := o.viceBuildConfig()
-	bundle, err := cfg.BuildBundle(&spec)
+	bundle, err := cfg.BuildBundle(spec)
 	if err != nil {
 		// Log the full error (may contain iRODS paths and internal mount
 		// layout) server-side; return a generic message so cluster internals
@@ -521,7 +537,7 @@ func (o *Operator) HandleLaunchSpec(c echo.Context) error {
 	}
 
 	log.Infof("spec launch succeeded for analysis %s", spec.AnalysisID)
-	return c.JSON(http.StatusCreated, map[string]string{"analysisID": string(spec.AnalysisID)})
+	return nil
 }
 
 // HandleExit deletes all K8s resources associated with an analysis by its

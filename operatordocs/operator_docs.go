@@ -1165,7 +1165,7 @@ const docTemplateoperator = `{
                 "results": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/operator.ImageCacheResult"
+                        "$ref": "#/definitions/v1.ImageCacheResult"
                     }
                 }
             }
@@ -1176,7 +1176,7 @@ const docTemplateoperator = `{
                 "images": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/operator.ImageCacheStatus"
+                        "$ref": "#/definitions/v1.ImageCacheStatus"
                     }
                 }
             }
@@ -1189,22 +1189,6 @@ const docTemplateoperator = `{
                     "items": {
                         "type": "string"
                     }
-                }
-            }
-        },
-        "operator.ImageCacheResult": {
-            "type": "object",
-            "properties": {
-                "error": {
-                    "description": "present only when status is \"error\"",
-                    "type": "string"
-                },
-                "image": {
-                    "type": "string"
-                },
-                "status": {
-                    "description": "\"ok\" or \"error\"",
-                    "type": "string"
                 }
             }
         },
@@ -1286,24 +1270,13 @@ const docTemplateoperator = `{
                 }
             }
         },
-        "operatorclient.ActiveSession": {
-            "type": "object",
-            "properties": {
-                "session_id": {
-                    "type": "string"
-                },
-                "username": {
-                    "type": "string"
-                }
-            }
-        },
         "operatorclient.ActiveSessionsResponse": {
             "type": "object",
             "properties": {
                 "sessions": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/operatorclient.ActiveSession"
+                        "$ref": "#/definitions/v1.ActiveSession"
                     }
                 }
             }
@@ -1391,10 +1364,11 @@ const docTemplateoperator = `{
                     "type": "integer"
                 },
                 "runningAnalyses": {
+                    "description": "RunningAnalyses counts analyses that currently consume compute;\nsuspended analyses are excluded.",
                     "type": "integer"
                 },
                 "specVersion": {
-                    "description": "SpecVersion is the maximum VICESpec wire-contract version this operator\ncan build. 0 (the zero value, also what pre-spec operators report) means\nthe operator does not support the spec path, so the scheduler must send\nit a legacy AnalysisBundle instead. See operatorclient.CurrentVICESpecVersion.",
+                    "description": "SpecVersion is the highest AnalysisSpec version the operator can build.\nDeprecated: kept for unversioned clients; v1 clients use\nInfo.SpecVersions.",
                     "type": "integer"
                 },
                 "supportedGPUModels": {
@@ -1410,71 +1384,6 @@ const docTemplateoperator = `{
                 "usedMemory": {
                     "description": "bytes",
                     "type": "integer"
-                }
-            }
-        },
-        "operatorclient.ContainerSpec": {
-            "type": "object",
-            "properties": {
-                "arguments": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "entryPoint": {
-                    "type": "string"
-                },
-                "image": {
-                    "type": "string"
-                },
-                "ports": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                },
-                "tag": {
-                    "type": "string"
-                },
-                "uid": {
-                    "type": "integer"
-                },
-                "workingDir": {
-                    "description": "raw; empty means use the image's WORKDIR. The working-dir volume still mounts at /de-app-work.",
-                    "type": "string"
-                }
-            }
-        },
-        "operatorclient.GPUSpec": {
-            "type": "object",
-            "properties": {
-                "count": {
-                    "description": "resolved from MinGPUs/MaxGPUs (or legacy /dev/nvidia*)",
-                    "type": "integer"
-                },
-                "models": {
-                    "description": "canonical GFD names, e.g. \"NVIDIA-A10G\"; empty = any",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "vendor": {
-                    "description": "canonical GPUVendorNvidia | GPUVendorAMD; empty defaults to nvidia",
-                    "type": "string"
-                }
-            }
-        },
-        "operatorclient.InputSpec": {
-            "type": "object",
-            "properties": {
-                "irodsPath": {
-                    "type": "string"
-                },
-                "type": {
-                    "description": "fileinput | multifileselector | folderinput",
-                    "type": "string"
                 }
             }
         },
@@ -1494,20 +1403,6 @@ const docTemplateoperator = `{
                 }
             }
         },
-        "operatorclient.MetadataAVU": {
-            "type": "object",
-            "properties": {
-                "attribute": {
-                    "type": "string"
-                },
-                "unit": {
-                    "type": "string"
-                },
-                "value": {
-                    "type": "string"
-                }
-            }
-        },
         "operatorclient.PodsResponse": {
             "type": "object",
             "properties": {
@@ -1516,35 +1411,6 @@ const docTemplateoperator = `{
                     "items": {
                         "$ref": "#/definitions/operatorclient.StatusPod"
                     }
-                }
-            }
-        },
-        "operatorclient.ResourceSpec": {
-            "type": "object",
-            "properties": {
-                "maxCPUCores": {
-                    "description": "model MaxCPUCores (limit)",
-                    "type": "number"
-                },
-                "maxMemoryBytes": {
-                    "description": "model MemoryLimit (limit)",
-                    "type": "integer"
-                },
-                "minCPUCores": {
-                    "description": "model MinCPUCores (request)",
-                    "type": "number"
-                },
-                "minDiskBytes": {
-                    "description": "model MinDiskSpace; sizes the working-dir PVC",
-                    "type": "integer"
-                },
-                "minMemoryBytes": {
-                    "description": "model MinMemoryLimit (request)",
-                    "type": "integer"
-                },
-                "sharedMemoryBytes": {
-                    "description": "resolved /dev/shm device; nil when none",
-                    "type": "integer"
                 }
             }
         },
@@ -1602,7 +1468,7 @@ const docTemplateoperator = `{
             "type": "object",
             "properties": {
                 "analysisID": {
-                    "description": "Identity \u0026 labels. These populate the fixed label set the operator\nstamps on every resource (the old jobInfo.JobLabels assembly). The\n\"subdomain\" label is not carried — the operator recomputes it from\nUserID + ExternalID via the shared common.Subdomain.",
+                    "description": "Identity. The subdomain is not carried; operators recompute it from\nUserID + ExternalID via common.Subdomain.",
                     "type": "string"
                 },
                 "appID": {
@@ -1612,10 +1478,10 @@ const docTemplateoperator = `{
                     "type": "string"
                 },
                 "container": {
-                    "description": "The interactive analysis container. VICE is single-step by invariant,\nso this is one container, not a list.",
+                    "description": "Container is the interactive analysis container. VICE is single-step by\ninvariant, so this is one container, not a list.",
                     "allOf": [
                         {
-                            "$ref": "#/definitions/operatorclient.ContainerSpec"
+                            "$ref": "#/definitions/v1.ContainerSpec"
                         }
                     ]
                 },
@@ -1627,7 +1493,7 @@ const docTemplateoperator = `{
                     }
                 },
                 "excludeArguments": {
-                    "description": "ExcludeArguments is the resolved model.Job.ExcludeArguments() for the job",
+                    "description": "ExcludeArguments is the resolved model.Job.ExcludeArguments() for the job.",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -1638,66 +1504,74 @@ const docTemplateoperator = `{
                     "type": "string"
                 },
                 "fileMetadata": {
-                    "description": "FileMetadata is the list of metadata triples to be added to uploaded\nfiles by porklock",
+                    "description": "FileMetadata is applied to uploaded output files.",
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/operatorclient.MetadataAVU"
+                        "$ref": "#/definitions/v1.MetadataAVU"
                     }
                 },
                 "gpu": {
-                    "$ref": "#/definitions/operatorclient.GPUSpec"
+                    "$ref": "#/definitions/v1.GPUSpec"
                 },
                 "inputPathListPaths": {
-                    "description": "InputPathListPaths is the ticketless subset of the input list used\nto build the input-path-list ConfigMap",
+                    "description": "InputPathListPaths is the ticketless subset of the input list that file\ntransfers stage into the analysis.",
                     "type": "array",
                     "items": {
                         "type": "string"
                     }
                 },
                 "inputs": {
-                    "description": "Inputs is the full input list used to build CSI volume mappings",
+                    "description": "Inputs is the full input list.",
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/operatorclient.InputSpec"
+                        "$ref": "#/definitions/v1.InputSpec"
                     }
                 },
                 "jobName": {
-                    "description": "job.Name; label \"analysis-name\"; required, non-empty",
+                    "description": "job.Name; required, non-empty",
                     "type": "string"
                 },
                 "mountDataStore": {
-                    "description": "MountDataStore specifies whether the operator should create iRODS\nmounts with the CSI driver, when supported, or if the user prefers\ndata transfer to be handled by separate data staging and archiving\nsteps.",
+                    "description": "MountDataStore is a preference: mount the Data Store into the analysis\nwhen the operator supports it (Features.DataStoreMount), otherwise stage\ninputs and outputs with file transfers.",
                     "type": "boolean"
                 },
                 "outputDirectory": {
-                    "description": "OutputDirectory is the resolved model.Job.OutputDirectory() for the job",
+                    "description": "OutputDirectory is the resolved model.Job.OutputDirectory() for the job.",
                     "type": "string"
                 },
                 "resources": {
-                    "description": "Resource asks (raw; the operator applies its own default/clamp policy)\nand GPU request. GPU is nil when the analysis requests no GPU.",
+                    "description": "Resources are raw asks; the operator applies its own default/clamp\npolicy. GPU is nil when the analysis requests no GPU.",
                     "allOf": [
                         {
-                            "$ref": "#/definitions/operatorclient.ResourceSpec"
+                            "$ref": "#/definitions/v1.ResourceSpec"
                         }
                     ]
                 },
                 "specVersion": {
-                    "description": "SpecVersion identifies the wire-contract version. See\nCurrentVICESpecVersion. The operator rejects versions it cannot build.",
+                    "description": "SpecVersion identifies the wire-contract version. See CurrentSpecVersion.",
                     "type": "integer"
                 },
                 "submitter": {
-                    "description": "raw username; operator applies UserSuffix",
+                    "description": "raw username; the operator applies its user suffix",
                     "type": "string"
                 },
+                "suspend": {
+                    "description": "Suspend configures automatic suspension. Nil means the operator's\ndefault; operators whose Features.Suspend is false ignore it.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/v1.SuspendSpec"
+                        }
+                    ]
+                },
                 "userHome": {
-                    "description": "UserHome is the resolved iRODS home directory for the user",
+                    "description": "UserHome is the resolved iRODS home directory for the user.",
                     "type": "string"
                 },
                 "userID": {
                     "type": "string"
                 },
                 "userLoginIP": {
-                    "description": "resolved via Apps.GetUserIP — the only DB-derived input",
+                    "description": "resolved via Apps.GetUserIP",
                     "type": "string"
                 }
             }
@@ -2166,6 +2040,17 @@ const docTemplateoperator = `{
                 },
                 "volumeID": {
                     "description": "volumeID is unique ID of the persistent disk resource in AWS (Amazon EBS volume).\nMore info: https://kubernetes.io/docs/concepts/storage/volumes#awselasticblockstore",
+                    "type": "string"
+                }
+            }
+        },
+        "v1.ActiveSession": {
+            "type": "object",
+            "properties": {
+                "session_id": {
+                    "type": "string"
+                },
+                "username": {
                     "type": "string"
                 }
             }
@@ -3092,6 +2977,39 @@ const docTemplateoperator = `{
                 "ContainerRestartRuleOnExitCodesOpIn",
                 "ContainerRestartRuleOnExitCodesOpNotIn"
             ]
+        },
+        "v1.ContainerSpec": {
+            "type": "object",
+            "properties": {
+                "arguments": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "entryPoint": {
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "tag": {
+                    "type": "string"
+                },
+                "uid": {
+                    "type": "integer"
+                },
+                "workingDir": {
+                    "description": "empty means use the image's WORKDIR",
+                    "type": "string"
+                }
+            }
         },
         "v1.ContainerState": {
             "type": "object",
@@ -4074,6 +3992,26 @@ const docTemplateoperator = `{
                 "readOnly": {
                     "description": "readOnly here will force the ReadOnly setting in VolumeMounts.\nDefaults to false.\nMore info: https://kubernetes.io/docs/concepts/storage/volumes#gcepersistentdisk\n+optional",
                     "type": "boolean"
+                }
+            }
+        },
+        "v1.GPUSpec": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "description": "resolved from MinGPUs/MaxGPUs",
+                    "type": "integer"
+                },
+                "models": {
+                    "description": "canonical GFD names, e.g. \"NVIDIA-A10G\"; empty = any",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "vendor": {
+                    "description": "GPUVendorNvidia | GPUVendorAMD; empty defaults to nvidia",
+                    "type": "string"
                 }
             }
         },
@@ -5120,6 +5058,43 @@ const docTemplateoperator = `{
                 }
             }
         },
+        "v1.ImageCacheResult": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "description": "present only when status is \"error\"",
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "status": {
+                    "description": "\"ok\" or \"error\"",
+                    "type": "string"
+                }
+            }
+        },
+        "v1.ImageCacheStatus": {
+            "type": "object",
+            "properties": {
+                "desired": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "ready": {
+                    "type": "integer"
+                },
+                "status": {
+                    "description": "\"ready\", \"pulling\", \"cached-with-errors\", \"error\"",
+                    "type": "string"
+                }
+            }
+        },
         "v1.ImageVolumeSource": {
             "type": "object",
             "properties": {
@@ -5189,6 +5164,18 @@ const docTemplateoperator = `{
                             "$ref": "#/definitions/v1.ServiceBackendPort"
                         }
                     ]
+                }
+            }
+        },
+        "v1.InputSpec": {
+            "type": "object",
+            "properties": {
+                "irodsPath": {
+                    "type": "string"
+                },
+                "type": {
+                    "description": "fileinput | multifileselector | folderinput",
+                    "type": "string"
                 }
             }
         },
@@ -5468,6 +5455,20 @@ const docTemplateoperator = `{
                 "ManagedFieldsOperationApply",
                 "ManagedFieldsOperationUpdate"
             ]
+        },
+        "v1.MetadataAVU": {
+            "type": "object",
+            "properties": {
+                "attribute": {
+                    "type": "string"
+                },
+                "unit": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
         },
         "v1.ModifyVolumeStatus": {
             "type": "object",
@@ -7612,6 +7613,35 @@ const docTemplateoperator = `{
                 "RestartContainer"
             ]
         },
+        "v1.ResourceSpec": {
+            "type": "object",
+            "properties": {
+                "maxCPUCores": {
+                    "description": "limit",
+                    "type": "number"
+                },
+                "maxMemoryBytes": {
+                    "description": "limit",
+                    "type": "integer"
+                },
+                "minCPUCores": {
+                    "description": "request",
+                    "type": "number"
+                },
+                "minDiskBytes": {
+                    "description": "sizes the working directory",
+                    "type": "integer"
+                },
+                "minMemoryBytes": {
+                    "description": "request",
+                    "type": "integer"
+                },
+                "sharedMemoryBytes": {
+                    "description": "/dev/shm size; nil when none",
+                    "type": "integer"
+                }
+            }
+        },
         "v1.ResourceStatus": {
             "type": "object",
             "properties": {
@@ -8604,6 +8634,15 @@ const docTemplateoperator = `{
                 "SupplementalGroupsPolicyMerge",
                 "SupplementalGroupsPolicyStrict"
             ]
+        },
+        "v1.SuspendSpec": {
+            "type": "object",
+            "properties": {
+                "idleTimeoutSeconds": {
+                    "description": "IdleTimeoutSeconds is how long an analysis may go without user traffic\nbefore the operator suspends it. 0 disables idle suspension.",
+                    "type": "integer"
+                }
+            }
         },
         "v1.Sysctl": {
             "type": "object",

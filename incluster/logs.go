@@ -10,8 +10,6 @@ import (
 
 	"github.com/cyverse-de/app-exposer/constants"
 	"github.com/pkg/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 )
 
 // VICEStep contains information about an analysis step associated with a running
@@ -85,27 +83,4 @@ func (i *Incluster) GetExternalIDs(ctx context.Context, user string, analysisID 
 // Contains information about pods returned by the VICEPods handler.
 type RetPod struct {
 	Name string `json:"name"`
-}
-
-func (i *Incluster) GetPods(ctx context.Context, externalID constants.ExternalID) ([]RetPod, error) {
-	set := labels.Set(map[string]string{
-		constants.ExternalIDLabel: string(externalID),
-	})
-
-	listoptions := metav1.ListOptions{
-		LabelSelector: set.AsSelector().String(),
-	}
-
-	returnedPods := []RetPod{}
-
-	podlist, err := i.clientset.CoreV1().Pods(i.ViceNamespace).List(ctx, listoptions)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, p := range podlist.Items {
-		returnedPods = append(returnedPods, RetPod{Name: p.Name})
-	}
-
-	return returnedPods, nil
 }

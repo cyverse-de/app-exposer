@@ -13,6 +13,7 @@ import (
 
 	"github.com/cyverse-de/app-exposer/constants"
 	"github.com/cyverse-de/app-exposer/db"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorclient"
 	"github.com/cyverse-de/app-exposer/reporting"
 	"github.com/cyverse-de/messaging/v12"
@@ -188,7 +189,7 @@ func TestSyncOperators(t *testing.T) {
 func TestReconcileAnalysis(t *testing.T) {
 	tests := []struct {
 		name        string
-		pod         reporting.PodInfo
+		analysis    opapi.Analysis
 		priorStatus messaging.JobState // optional; injected via statuses map
 		hasPrior    bool
 		statusErr   error
@@ -198,98 +199,107 @@ func TestReconcileAnalysis(t *testing.T) {
 		wantErrIs   error              // expected errors.Is match; nil means no error
 	}{
 		{
-			name: "skips pod without analysis-id",
-			pod: reporting.PodInfo{
-				MetaInfo: reporting.MetaInfo{ExternalID: "ext-1"},
-				Phase:    "Running",
-			},
+			name:        "skips analysis without analysis-id",
+			analysis:    opapi.Analysis{ExternalID: "ext-1", State: opapi.StateRunning},
 			wantInserts: 0,
 		},
 		{
-			name: "skips pod without external-id",
-			pod: reporting.PodInfo{
-				MetaInfo: reporting.MetaInfo{AnalysisID: "an-1"},
-				Phase:    "Running",
-			},
+			name:        "skips analysis without external-id",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", State: opapi.StateRunning},
 			wantInserts: 0,
 		},
 		{
 			// Bootstraps the job_status_updates row from the cluster state
-			// when nothing else has published one — the only way an
-			// analysis that never reached an available replica, and so
-			// never triggered the operator's informer, leaves Submitted.
-			name: "seeds initial status when no prior row exists",
-			pod: reporting.PodInfo{
-				MetaInfo: reporting.MetaInfo{AnalysisID: "an-1", ExternalID: "ext-1"},
-				Phase:    "Running",
-			},
+			// when nothing else has published one. An analysis whose
+			// containers run but never pass readiness never triggers the
+			// operator's informer; the operator reports it running, and
+			// this is how it leaves Submitted so its time limit applies.
+			name:        "seeds initial status when no prior row exists",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateRunning},
 			hasPrior:    false,
 			wantInserts: 1,
 			wantStatus:  messaging.RunningState,
 		},
 		{
-			name: "seeds initial Failed status when no prior row exists",
-			pod: reporting.PodInfo{
-				MetaInfo: reporting.MetaInfo{AnalysisID: "an-1", ExternalID: "ext-1"},
-				Phase:    "Failed",
-				Message:  "pod OOMKilled",
-			},
+			name:        "seeds initial Failed status when no prior row exists",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateFailed, StateMessage: "pod OOMKilled"},
 			hasPrior:    false,
 			wantInserts: 1,
 			wantStatus:  messaging.FailedState,
 		},
 		{
-			name: "records update on status change",
-			pod: reporting.PodInfo{
-				MetaInfo: reporting.MetaInfo{AnalysisID: "an-1", ExternalID: "ext-1"},
-				Phase:    "Running",
-			},
+			name:        "records update on status change",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateRunning},
 			priorStatus: messaging.SubmittedState,
 			hasPrior:    true,
 			wantInserts: 1,
 			wantStatus:  messaging.RunningState,
 		},
 		{
-			name: "no-op when cluster matches DB",
-			pod: reporting.PodInfo{
-				MetaInfo: reporting.MetaInfo{AnalysisID: "an-1", ExternalID: "ext-1"},
-				Phase:    "Running",
-			},
+			name:        "no-op when cluster matches DB",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateRunning},
 			priorStatus: messaging.RunningState,
 			hasPrior:    true,
 			wantInserts: 0,
 		},
 		{
-			name: "records Failed transition",
-			pod: reporting.PodInfo{
-				MetaInfo: reporting.MetaInfo{AnalysisID: "an-1", ExternalID: "ext-1"},
-				Phase:    "Failed",
-				Message:  "pod OOMKilled",
-			},
+			name:        "records Failed transition",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateFailed, StateMessage: "pod OOMKilled"},
 			priorStatus: messaging.RunningState,
 			hasPrior:    true,
 			wantInserts: 1,
 			wantStatus:  messaging.FailedState,
 		},
 		{
-			name: "propagates non-ErrNoRows status lookup error",
-			pod: reporting.PodInfo{
-				MetaInfo: reporting.MetaInfo{AnalysisID: "an-1", ExternalID: "ext-1"},
-				Phase:    "Running",
-			},
+			name:      "propagates non-ErrNoRows status lookup error",
+			analysis:  opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateRunning},
 			statusErr: errors.New("db timeout"),
 			wantErrIs: errors.New("db timeout"), // only used for error check, not Is
 		},
 		{
-			name: "propagates insert error",
-			pod: reporting.PodInfo{
-				MetaInfo: reporting.MetaInfo{AnalysisID: "an-1", ExternalID: "ext-1"},
-				Phase:    "Running",
-			},
+			name:        "propagates insert error",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateRunning},
 			priorStatus: messaging.SubmittedState,
 			hasPrior:    true,
 			insertErr:   errors.New("insert failed"),
 			wantErrIs:   errors.New("insert failed"),
+		},
+		{
+			name:        "suspended analysis stays Running",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateSuspended},
+			priorStatus: messaging.RunningState,
+			hasPrior:    true,
+			wantInserts: 0,
+		},
+		{
+			name:        "resuming analysis records Running",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateResuming},
+			priorStatus: messaging.SubmittedState,
+			hasPrior:    true,
+			wantInserts: 1,
+			wantStatus:  messaging.RunningState,
+		},
+		{
+			name:        "starting does not walk Running back to Submitted",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateStarting},
+			priorStatus: messaging.RunningState,
+			hasPrior:    true,
+			wantInserts: 0,
+		},
+		{
+			name:        "stopping is left alone",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateStopping},
+			priorStatus: messaging.RunningState,
+			hasPrior:    true,
+			wantInserts: 0,
+		},
+		{
+			name:        "completed records Succeeded",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateCompleted},
+			priorStatus: messaging.RunningState,
+			hasPrior:    true,
+			wantInserts: 1,
+			wantStatus:  messaging.SucceededState,
 		},
 	}
 
@@ -301,11 +311,11 @@ func TestReconcileAnalysis(t *testing.T) {
 				insertErr: tt.insertErr,
 			}
 			if tt.hasPrior {
-				fake.statuses[tt.pod.ExternalID] = tt.priorStatus
+				fake.statuses[tt.analysis.ExternalID] = tt.priorStatus
 			}
 			r := newTestReconciler(t, fake)
 
-			err := r.reconcileAnalysis(context.Background(), nil, tt.pod)
+			err := r.reconcileAnalysis(context.Background(), nil, tt.analysis)
 			if tt.wantErrIs != nil {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantErrIs.Error())
@@ -315,7 +325,7 @@ func TestReconcileAnalysis(t *testing.T) {
 			require.Len(t, fake.inserts, tt.wantInserts)
 			if tt.wantInserts == 1 {
 				ins := fake.inserts[0]
-				assert.Equal(t, tt.pod.ExternalID, ins.ExternalID)
+				assert.Equal(t, tt.analysis.ExternalID, ins.ExternalID)
 				assert.Equal(t, tt.wantStatus, ins.Status)
 				// Message defaulting is covered by TestRecordStatusUpdate.
 			}
@@ -392,6 +402,11 @@ func newListingServer(t *testing.T, info *reporting.ResourceInfo) *httptest.Serv
 func TestReconcileNext(t *testing.T) {
 	t.Run("happy path records transitions", func(t *testing.T) {
 		info := &reporting.ResourceInfo{
+			Deployments: []reporting.DeploymentInfo{
+				{MetaInfo: reporting.MetaInfo{AnalysisID: "an-1", ExternalID: "ext-1"}},
+				{MetaInfo: reporting.MetaInfo{AnalysisID: "an-2", ExternalID: "ext-2"}},
+				{}, // Missing labels — should be silently skipped.
+			},
 			Pods: []reporting.PodInfo{
 				{
 					MetaInfo: reporting.MetaInfo{AnalysisID: "an-1", ExternalID: "ext-1"},

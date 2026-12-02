@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/cyverse-de/app-exposer/constants"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
@@ -18,6 +19,24 @@ import (
 type (
 	AnalysisID = constants.AnalysisID
 	ExternalID = constants.ExternalID
+)
+
+// Aliases for response and request types whose canonical definitions live in
+// operatorapi/v1. The unversioned and v1 routes share these shapes.
+type (
+	CapacityResponse         = opapi.Capacity
+	URLReadyResponse         = opapi.URLReadyResponse
+	UpdatePermissionsRequest = opapi.Permissions
+	ActiveSession            = opapi.ActiveSession
+	ActiveSessionsResponse   = opapi.ActiveSessionsResponse
+	LogoutUserRequest        = opapi.LogoutUserRequest
+	LogoutUserResponse       = opapi.LogoutUserResponse
+)
+
+// Canonical GPU vendor identifiers; see opapi.GPUVendorNvidia.
+const (
+	GPUVendorNvidia = opapi.GPUVendorNvidia
+	GPUVendorAMD    = opapi.GPUVendorAMD
 )
 
 // AnalysisBundle contains all pre-built K8s resource objects for a VICE
@@ -43,50 +62,6 @@ type AnalysisBundle struct {
 	PodDisruptionBudget *policyv1.PodDisruptionBudget `json:"podDisruptionBudget"`
 }
 
-// CapacityResponse describes the current resource capacity and usage
-// reported by an operator's cluster. AvailableSlots is three-valued:
-// positive means "has capacity", 0 means "at capacity", and -1 means
-// "unlimited" (autoscaling cluster with no configured cap). Prefer
-// HasCapacity() over direct comparison so the convention lives in one
-// place. GPUVendor is the cluster's configured GPU vendor (e.g.
-// "nvidia", "amd"); empty when the operator has no GPU configured or
-// pre-dates the field, in which case the scheduler treats it as
-// vendor-agnostic for backwards compatibility. SupportedGPUModels lists
-// canonical GFD-style model names (e.g. "NVIDIA-A10G", "NVIDIA-L4") that
-// this cluster can deliver; empty means the operator does not filter on
-// model and is treated as model-agnostic for backwards compatibility.
-type CapacityResponse struct {
-	MaxAnalyses        int      `json:"maxAnalyses"`
-	RunningAnalyses    int      `json:"runningAnalyses"`
-	AvailableSlots     int      `json:"availableSlots"`
-	AllocatableCPU     int64    `json:"allocatableCPU"`    // millicores
-	AllocatableMemory  int64    `json:"allocatableMemory"` // bytes
-	UsedCPU            int64    `json:"usedCPU"`           // millicores
-	UsedMemory         int64    `json:"usedMemory"`        // bytes
-	GPUVendor          string   `json:"gpuVendor,omitempty"`
-	SupportedGPUModels []string `json:"supportedGPUModels,omitempty"`
-	// SpecVersion is the maximum VICESpec wire-contract version this operator
-	// can build. 0 (the zero value, also what pre-spec operators report) means
-	// the operator does not support the spec path, so the scheduler must send
-	// it a legacy AnalysisBundle instead. See operatorclient.CurrentVICESpecVersion.
-	SpecVersion int `json:"specVersion,omitempty"`
-}
-
-// SupportsSpecVersion reports whether this operator can build the given
-// VICESpec wire-contract version. Encapsulates the "operator too old → skip"
-// rule so the scheduler does not compare versions inline.
-func (c *CapacityResponse) SupportsSpecVersion(v int) bool {
-	return c.SpecVersion >= v
-}
-
-// HasCapacity reports whether this operator can accept a new analysis.
-// Encapsulates the three-valued AvailableSlots convention: -1 means
-// unlimited, 0 means exhausted, anything greater is a finite but
-// non-zero slot count.
-func (c *CapacityResponse) HasCapacity() bool {
-	return c.AvailableSlots != 0
-}
-
 // PodsResponse wraps the pod-info list returned by the operator's
 // /analyses/{id}/pods endpoint. Wrapping the array in an object lets the
 // response gain new fields (counts, pagination, etc.) without breaking
@@ -102,16 +77,6 @@ type PodsResponse struct {
 const (
 	gpuResourceNvidia = "nvidia.com/gpu"
 	gpuResourceAMD    = "amd.com/gpu"
-)
-
-// Canonical GPU vendor identifiers. These are the vendor-neutral names the
-// scheduler matches on and that GPUSpec.Vendor carries; the operator maps them
-// onto cluster-specific resource names (nvidia.com/gpu, amd.com/gpu) and
-// node-label schemes at build time. Exported so both the legacy AnalysisBundle
-// path and the VICESpec path share one canonical set.
-const (
-	GPUVendorNvidia = "nvidia"
-	GPUVendorAMD    = "amd"
 )
 
 // RequestedGPUVendor inspects the bundle's containers (and init
@@ -288,41 +253,6 @@ type StatusPod struct {
 	Name  string `json:"name"`
 	Phase string `json:"phase"`
 	Ready bool   `json:"ready"`
-}
-
-// ActiveSession describes a single active user session in a VICE analysis.
-type ActiveSession struct {
-	SessionID string `json:"session_id"`
-	Username  string `json:"username"`
-}
-
-// ActiveSessionsResponse is returned by the active-sessions endpoint.
-type ActiveSessionsResponse struct {
-	Sessions []ActiveSession `json:"sessions"`
-}
-
-// LogoutUserRequest is the request body for the logout-user endpoint.
-type LogoutUserRequest struct {
-	Username string `json:"username"`
-}
-
-// UpdatePermissionsRequest is the request body for the permissions-update
-// endpoint. Canonical definition lives in operatorclient so both app-exposer's
-// user-facing handler and the operator's HTTP handler share one type.
-type UpdatePermissionsRequest struct {
-	AllowedUsers []string `json:"allowedUsers"`
-}
-
-// LogoutUserResponse is returned by the logout-user endpoint.
-type LogoutUserResponse struct {
-	SessionsInvalidated int `json:"sessions_invalidated"`
-}
-
-// URLReadyResponse indicates whether a VICE analysis is ready for user access
-// and provides the frontend URL for it.
-type URLReadyResponse struct {
-	Ready     bool   `json:"ready"`
-	AccessURL string `json:"access_url,omitempty"`
 }
 
 // OperatorConfig holds the public configuration of a single vice-operator

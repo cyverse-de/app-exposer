@@ -1,0 +1,719 @@
+openapi: 3.0.3
+info:
+  title: Operator API
+  version: "1"
+  description: |
+    The contract between app-exposer and the per-cluster operators
+    (vice-operator, substrate-operator) that run VICE analyses. Every route is
+    served under /v1. The Go types in package operatorapi/v1 mirror these
+    schemas, and the conformance suite in operatorapi/v1/conformance checks
+    implementations against this document.
+
+    Compatibility: within v1, fields and routes may be added but never removed
+    or changed in meaning. Clients must ignore unknown fields. Optional
+    capabilities are advertised in Info.features; a route whose feature is
+    false returns 501, and a launch that needs a missing feature returns 422.
+
+    Status changes are also pushed: operators POST StatusUpdate messages to
+    job-status-listener (see the statusUpdate webhook below).
+servers:
+  - url: /v1
+security:
+  - keycloak: []
+
+paths:
+  /info:
+    get:
+      operationId: getInfo
+      summary: Describe the operator's contract version and features
+      responses:
+        "200":
+          description: Operator description
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Info" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /capacity:
+    get:
+      operationId: getCapacity
+      summary: Report available capacity
+      responses:
+        "200":
+          description: Current capacity
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Capacity" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses:
+    post:
+      operationId: launchAnalysis
+      summary: Launch an analysis
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AnalysisSpec" }
+      responses:
+        "201":
+          description: Launch accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Analysis" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409":
+          description: The operator is at capacity; try another operator.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: The analysis needs a feature this operator lacks.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: Launching is temporarily disabled on this operator.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listAnalyses
+      summary: List analyses
+      description: >
+        Every filter is an equality match; an analysis must match all supplied filters.
+        A filter supplied with an empty value matches only analyses whose field is empty.
+        Any other query parameter is rejected with 400 rather than ignored, so a misspelled
+        filter cannot widen the result.
+      parameters:
+        - { name: analysis-id, in: query, schema: { type: string } }
+        - { name: external-id, in: query, schema: { type: string } }
+        - { name: username, in: query, schema: { type: string } }
+        - { name: user-id, in: query, schema: { type: string } }
+        - { name: app-id, in: query, schema: { type: string } }
+        - { name: subdomain, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Matching analyses
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AnalysisList" }
+        "400": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    get:
+      operationId: getAnalysis
+      summary: Describe one analysis
+      responses:
+        "200":
+          description: The analysis
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Analysis" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteAnalysis
+      summary: Stop an analysis without saving outputs
+      description: Idempotent; deleting an unknown analysis returns 204.
+      responses:
+        "204": { description: Deleted }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/save-and-exit:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    post:
+      operationId: saveAndExit
+      summary: Upload outputs, then stop the analysis
+      description: Runs asynchronously. A suspended analysis is resumed first. Repeated requests while one is in flight are ignored.
+      responses:
+        "202": { description: Accepted }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/download-input-files:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    post:
+      operationId: downloadInputFiles
+      summary: Stage the analysis's inputs again
+      responses:
+        "202": { description: Accepted }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/save-output-files:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    post:
+      operationId: saveOutputFiles
+      summary: Upload the analysis's outputs without stopping it
+      responses:
+        "202": { description: Accepted }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/suspend:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    post:
+      operationId: suspendAnalysis
+      summary: Checkpoint the analysis and release its compute
+      description: Requires features.suspend.
+      responses:
+        "202": { description: Accepted }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: The analysis is not in a state that can be suspended.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This operator does not support suspension.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/resume:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    post:
+      operationId: resumeAnalysis
+      summary: Restore a suspended analysis
+      description: Requires features.suspend.
+      responses:
+        "202": { description: Accepted }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: The analysis is not suspended.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This operator does not support suspension.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/url-ready:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    get:
+      operationId: getURLReady
+      summary: Report whether the analysis is reachable by users
+      responses:
+        "200":
+          description: Readiness
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/URLReady" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/permissions:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    get:
+      operationId: getPermissions
+      summary: List the users allowed to reach the analysis
+      responses:
+        "200":
+          description: Allowed users
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Permissions" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updatePermissions
+      summary: Replace the users allowed to reach the analysis
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Permissions" }
+      responses:
+        "200": { description: Updated }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/sessions:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    get:
+      operationId: listSessions
+      summary: List active user sessions
+      responses:
+        "200":
+          description: Active sessions
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ActiveSessions" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/logout-user:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    post:
+      operationId: logoutUser
+      summary: End every session a user has in the analysis
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LogoutUserRequest" }
+      responses:
+        "200":
+          description: Sessions ended
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LogoutUserResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/logs:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    get:
+      operationId: getLogs
+      summary: Read recent log lines
+      parameters:
+        - name: component
+          in: query
+          schema: { type: string, enum: [app, proxy, transfers], default: app }
+        - { name: tail-lines, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: since, in: query, description: Seconds in the past, schema: { type: integer } }
+        - { name: since-time, in: query, description: Unix timestamp in seconds, schema: { type: integer } }
+        - { name: previous, in: query, schema: { type: boolean } }
+        - { name: timestamps, in: query, schema: { type: boolean } }
+      responses:
+        "200":
+          description: Log lines
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Logs" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /analyses/{analysis-id}/instances:
+    parameters: [{ $ref: "#/components/parameters/AnalysisID" }]
+    get:
+      operationId: listInstances
+      summary: List the compute units backing the analysis
+      responses:
+        "200":
+          description: Instances
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InstanceList" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /image-cache:
+    get:
+      operationId: listCachedImages
+      summary: List cached images (features.imageCache)
+      responses:
+        "200":
+          description: Cached images
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImageCacheList" }
+        "501": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: cacheImages
+      summary: Start caching images (features.imageCache)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ImageCacheRequest" }
+      responses:
+        "200":
+          description: Per-image results
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImageCacheBulkResponse" }
+        "501": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeCachedImages
+      summary: Stop caching images (features.imageCache)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ImageCacheRequest" }
+      responses:
+        "200":
+          description: Per-image results
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImageCacheBulkResponse" }
+        "501": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /image-cache/refresh:
+    post:
+      operationId: refreshCachedImages
+      summary: Re-pull every cached image (features.imageCache)
+      responses:
+        "200":
+          description: Per-image results
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImageCacheBulkResponse" }
+        "501": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /image-cache/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getCachedImage
+      summary: Describe one cached image (features.imageCache)
+      responses:
+        "200":
+          description: Cache state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImageCacheStatus" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteCachedImage
+      summary: Stop caching one image (features.imageCache)
+      responses:
+        "200": { description: Removed }
+        "501": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+x-webhooks:
+  statusUpdate:
+    description: |
+      Operators POST to <job-status-listener>/<external-id>/status whenever an
+      analysis starts running or stops. State is a DE job state (Running,
+      Completed, Failed); suspension is not reported because the DE treats a
+      suspended analysis as Running.
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StatusUpdate" }
+      responses:
+        "200": { description: Recorded }
+
+components:
+  securitySchemes:
+    keycloak:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        A Keycloak access token whose azp is the operator's configured API
+        client, carrying the operator's admin realm role or one of its admin
+        entitlements.
+
+  parameters:
+    AnalysisID:
+      name: analysis-id
+      in: path
+      required: true
+      schema: { type: string }
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+
+    Info:
+      type: object
+      required: [apiVersion, operatorKind, specVersions, baseURL, clusterName, features]
+      properties:
+        apiVersion: { type: string, enum: [v1] }
+        operatorKind: { type: string, enum: [vice, substrate] }
+        specVersions:
+          type: array
+          nullable: true
+          items: { type: integer }
+        baseURL: { type: string }
+        clusterName: { type: string }
+        features: { $ref: "#/components/schemas/Features" }
+
+    Features:
+      type: object
+      required: [suspend, gpu, dataStoreMount, fileTransfers, imageCache]
+      properties:
+        suspend: { type: boolean }
+        gpu: { type: boolean }
+        dataStoreMount: { type: boolean }
+        fileTransfers: { type: boolean }
+        imageCache: { type: boolean }
+
+    Capacity:
+      type: object
+      required: [maxAnalyses, runningAnalyses, availableSlots, allocatableCPU, allocatableMemory, usedCPU, usedMemory]
+      properties:
+        maxAnalyses: { type: integer }
+        runningAnalyses: { type: integer, description: Analyses consuming compute; suspended analyses are excluded. }
+        availableSlots: { type: integer, description: "-1 unlimited, 0 full, otherwise slots left." }
+        allocatableCPU: { type: integer, format: int64, description: millicores }
+        allocatableMemory: { type: integer, format: int64, description: bytes }
+        usedCPU: { type: integer, format: int64, description: millicores }
+        usedMemory: { type: integer, format: int64, description: bytes }
+        gpuVendor: { type: string }
+        supportedGPUModels:
+          type: array
+          items: { type: string }
+        specVersion: { type: integer, deprecated: true, description: Use Info.specVersions. }
+
+    AnalysisSpec:
+      type: object
+      required: [specVersion, analysisID, externalID, jobName, submitter, container, resources]
+      properties:
+        specVersion: { type: integer, minimum: 1 }
+        analysisID: { type: string, minLength: 1 }
+        externalID: { type: string, minLength: 1 }
+        jobName: { type: string, minLength: 1 }
+        appID: { type: string }
+        appName: { type: string }
+        userID: { type: string }
+        submitter: { type: string, minLength: 1 }
+        userLoginIP: { type: string }
+        container: { $ref: "#/components/schemas/ContainerSpec" }
+        environment:
+          type: object
+          additionalProperties: { type: string }
+        resources: { $ref: "#/components/schemas/ResourceSpec" }
+        gpu: { $ref: "#/components/schemas/GPUSpec" }
+        mountDataStore: { type: boolean, description: "Preference: mount the Data Store when features.dataStoreMount, else use file transfers." }
+        userHome: { type: string }
+        outputDirectory: { type: string }
+        excludeArguments:
+          type: array
+          items: { type: string }
+        inputs:
+          type: array
+          items: { $ref: "#/components/schemas/InputSpec" }
+        inputPathListPaths:
+          type: array
+          items: { type: string }
+        fileMetadata:
+          type: array
+          items: { $ref: "#/components/schemas/MetadataAVU" }
+        suspend: { $ref: "#/components/schemas/SuspendSpec" }
+
+    ContainerSpec:
+      type: object
+      required: [image, ports]
+      properties:
+        image: { type: string, minLength: 1 }
+        tag: { type: string }
+        uid: { type: integer }
+        ports:
+          type: array
+          minItems: 1
+          items: { type: integer }
+        entryPoint: { type: string }
+        workingDir: { type: string }
+        arguments:
+          type: array
+          items: { type: string }
+
+    ResourceSpec:
+      type: object
+      properties:
+        minCPUCores: { type: number }
+        maxCPUCores: { type: number }
+        minMemoryBytes: { type: integer, format: int64 }
+        maxMemoryBytes: { type: integer, format: int64 }
+        minDiskBytes: { type: integer, format: int64 }
+        sharedMemoryBytes: { type: integer, format: int64 }
+
+    GPUSpec:
+      type: object
+      required: [count]
+      properties:
+        vendor: { type: string, enum: ["", nvidia, amd] }
+        count: { type: integer, format: int64 }
+        models:
+          type: array
+          items: { type: string }
+
+    InputSpec:
+      type: object
+      required: [irodsPath, type]
+      properties:
+        irodsPath: { type: string }
+        type: { type: string, enum: [fileinput, multifileselector, folderinput] }
+
+    MetadataAVU:
+      type: object
+      required: [attribute, value, unit]
+      properties:
+        attribute: { type: string }
+        value: { type: string }
+        unit: { type: string }
+
+    SuspendSpec:
+      type: object
+      required: [idleTimeoutSeconds]
+      properties:
+        idleTimeoutSeconds: { type: integer, minimum: 0, description: 0 disables idle suspension. }
+
+    AnalysisState:
+      type: string
+      description: >
+        starting means placed but containers not yet running (for example, pulling an image).
+        running means the containers are running; Analysis.ready says whether the app is serving.
+      enum: [pending, starting, running, suspending, suspended, resuming, stopping, completed, failed]
+
+    Analysis:
+      type: object
+      required: [analysisID, externalID, userID, username, appID, appName, analysisName, subdomain, createdAt, state, ready, resources]
+      properties:
+        analysisID: { type: string }
+        externalID: { type: string }
+        userID: { type: string }
+        username: { type: string }
+        appID: { type: string }
+        appName: { type: string }
+        analysisName: { type: string }
+        subdomain: { type: string }
+        createdAt: { type: string, format: date-time }
+        state: { $ref: "#/components/schemas/AnalysisState" }
+        stateMessage: { type: string }
+        ready: { type: boolean, description: Whether a browser request would reach the running app. }
+        accessURL: { type: string }
+        suspendedAt: { type: string, format: date-time }
+        resources: { $ref: "#/components/schemas/GrantedResources" }
+
+    GrantedResources:
+      type: object
+      required: [cpuMillicores, memoryBytes]
+      properties:
+        cpuMillicores: { type: integer, format: int64 }
+        memoryBytes: { type: integer, format: int64 }
+
+    AnalysisList:
+      type: object
+      required: [analyses]
+      properties:
+        analyses:
+          type: array
+          items: { $ref: "#/components/schemas/Analysis" }
+
+    Instance:
+      type: object
+      required: [name, state, ready]
+      properties:
+        name: { type: string }
+        state: { type: string }
+        ready: { type: boolean }
+        message: { type: string }
+
+    InstanceList:
+      type: object
+      required: [instances]
+      properties:
+        instances:
+          type: array
+          items: { $ref: "#/components/schemas/Instance" }
+
+    Logs:
+      type: object
+      required: [since_time, lines]
+      properties:
+        since_time: { type: string, description: Pass back as since-time to read only newer lines. }
+        lines:
+          type: array
+          items: { type: string }
+
+    URLReady:
+      type: object
+      required: [ready]
+      properties:
+        ready: { type: boolean }
+        access_url: { type: string }
+
+    Permissions:
+      type: object
+      required: [allowedUsers]
+      properties:
+        allowedUsers:
+          type: array
+          items: { type: string }
+
+    ActiveSessions:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            type: object
+            required: [session_id, username]
+            properties:
+              session_id: { type: string }
+              username: { type: string }
+
+    LogoutUserRequest:
+      type: object
+      required: [username]
+      properties:
+        username: { type: string, minLength: 1 }
+
+    LogoutUserResponse:
+      type: object
+      required: [sessions_invalidated]
+      properties:
+        sessions_invalidated: { type: integer }
+
+    ImageCacheRequest:
+      type: object
+      required: [images]
+      properties:
+        images:
+          type: array
+          items: { type: string }
+
+    ImageCacheBulkResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            required: [image, status]
+            properties:
+              image: { type: string }
+              status: { type: string, enum: [ok, error] }
+              error: { type: string }
+
+    ImageCacheStatus:
+      type: object
+      required: [image, id, ready, desired, status]
+      properties:
+        image: { type: string }
+        id: { type: string }
+        ready: { type: integer }
+        desired: { type: integer }
+        status: { type: string, enum: [ready, pulling, cached-with-errors, error] }
+
+    ImageCacheList:
+      type: object
+      required: [images]
+      properties:
+        images:
+          type: array
+          items: { $ref: "#/components/schemas/ImageCacheStatus" }
+
+    StatusUpdate:
+      type: object
+      required: [Host, State]
+      properties:
+        Host: { type: string, description: The reporting cluster's name. }
+        State: { type: string, enum: [Running, Completed, Failed] }
+        Message: { type: string }

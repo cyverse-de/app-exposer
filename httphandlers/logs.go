@@ -46,7 +46,7 @@ func (h *HTTPHandlers) LogsHandler(c echo.Context) error {
 	// Pass all query parameters to the operator.
 	logs, err := client.Logs(ctx, analysisID, c.Request().URL.Query())
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		return operatorHTTPError(err)
 	}
 	return c.JSON(http.StatusOK, logs)
 }

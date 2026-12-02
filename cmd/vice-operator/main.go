@@ -14,6 +14,7 @@ import (
 	"github.com/cyverse-de/app-exposer/common"
 	"github.com/cyverse-de/app-exposer/constants"
 	"github.com/cyverse-de/app-exposer/operator"
+	"github.com/cyverse-de/app-exposer/operatorauth"
 	"github.com/cyverse-de/app-exposer/vicebuild"
 	"github.com/cyverse-de/go-mod/viceauth"
 	"github.com/sirupsen/logrus"
@@ -241,7 +242,7 @@ func main() {
 			adminRole = v
 		}
 	}
-	adminEntitlements := parseAdminEntitlements(adminEntitlementsRaw)
+	adminEntitlements := operatorauth.ParseAdminEntitlements(adminEntitlementsRaw)
 
 	// Validate OIDC auth flags.
 	if apiAuth && (apiAuthIssuerURL == "" || apiAuthClientID == "") {
@@ -514,6 +515,7 @@ func main() {
 		CABundleConfigMap:       caBundleConfigMap,
 		CABundleKey:             caBundleKey,
 		DisableSpecLaunch:       disableSpecLaunch,
+		ClusterName:             clusterName,
 	})
 	if err != nil {
 		log.Fatalf("failed to construct operator: %v", err)
@@ -522,13 +524,13 @@ func main() {
 	// One OIDC discovery roundtrip populates both the API token verifier and
 	// the Swagger UI OAuth2 config so all endpoint URLs stay in sync with the
 	// issuer's published metadata.
-	provider, err := buildOIDCProvider(context.Background(), apiAuthIssuerURL, apiAuth)
+	provider, err := operatorauth.DiscoverProvider(context.Background(), apiAuthIssuerURL, apiAuth)
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
-	verifier := buildAPIVerifier(provider, apiAuthIssuerURL, apiAuthClientID)
+	verifier := operatorauth.BuildAPIVerifier(provider, apiAuthIssuerURL, apiAuthClientID)
 
-	swaggerCfg, err := buildSwaggerAuthConfig(provider, swaggerClientID, swaggerClientSecret, swaggerCookieSecret)
+	swaggerCfg, err := operatorauth.BuildSwaggerAuthConfig(provider, swaggerClientID, swaggerClientSecret, swaggerCookieSecret, operator.LoginPageHTML)
 	if err != nil {
 		log.Fatalf("%v", err)
 	}

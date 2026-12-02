@@ -1,0 +1,164 @@
+package httphandlers
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/cyverse-de/app-exposer/apps"
+	"github.com/cyverse-de/app-exposer/db"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
+	"github.com/cyverse-de/app-exposer/operatorclient"
+	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
+	"github.com/labstack/echo/v4"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestAdminSuspendResumeHandlers(t *testing.T) {
+	tests := []struct {
+		name          string
+		action        string
+		suspendable   bool
+		operatorReply int
+		wantStatus    int
+		wantForwarded bool
+	}{
+		{"suspend on a suspend-capable operator", "suspend", true, http.StatusAccepted, http.StatusOK, true},
+		{"resume on a suspend-capable operator", "resume", true, http.StatusAccepted, http.StatusOK, true},
+		{"operator rejects an invalid state", "resume", true, http.StatusConflict, http.StatusConflict, true},
+		{"operator without suspend", "suspend", false, http.StatusAccepted, http.StatusNotImplemented, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var forwarded atomic.Bool
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(opapi.Info{
+					OperatorKind: opapi.OperatorKindSubstrate,
+					Features:     opapi.Features{Suspend: tt.suspendable},
+				})
+			})
+			mux.HandleFunc("POST /v1/analyses/{id}/"+tt.action, func(w http.ResponseWriter, _ *http.Request) {
+				forwarded.Store(true)
+				w.WriteHeader(tt.operatorReply)
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+
+			opID := uuid.New()
+			sched := operatorclient.NewScheduler(nil)
+			require.NoError(t, sched.Sync([]operatorclient.OperatorAdminSummary{
+				{ID: opID, OperatorConfig: operatorclient.OperatorConfig{Name: "substrate", URL: srv.URL}},
+			}))
+
+			rawDB, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = rawDB.Close() })
+			mock.ExpectQuery("SELECT operator_id").
+				WillReturnRows(sqlmock.NewRows([]string{"operator_id"}).AddRow(opID.String()))
+
+			h := &HTTPHandlers{apps: &apps.Apps{DB: sqlx.NewDb(rawDB, "postgres")}, scheduler: sched}
+			e := echo.New()
+			e.POST("/vice/admin/analyses/:analysis-id/suspend", h.AdminSuspendHandler)
+			e.POST("/vice/admin/analyses/:analysis-id/resume", h.AdminResumeHandler)
+
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/vice/admin/analyses/a-1/%s", tt.action), nil)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, tt.wantStatus, rec.Code, rec.Body.String())
+			assert.Equal(t, tt.wantForwarded, forwarded.Load())
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestResumeHandlerTimeLimit(t *testing.T) {
+	tests := []struct {
+		name          string
+		plannedEnd    any
+		wantStatus    int
+		wantForwarded bool
+	}{
+		{"within its time limit", time.Now().Add(time.Hour), http.StatusOK, true},
+		{"past its time limit", time.Now().Add(-time.Minute), http.StatusConflict, false},
+		{"no time limit", nil, http.StatusOK, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var forwarded atomic.Bool
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(opapi.Info{OperatorKind: opapi.OperatorKindSubstrate, Features: opapi.Features{Suspend: true}})
+			})
+			mux.HandleFunc("POST /v1/analyses/{id}/resume", func(w http.ResponseWriter, _ *http.Request) {
+				forwarded.Store(true)
+				w.WriteHeader(http.StatusAccepted)
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+
+			opID := uuid.New()
+			sched := operatorclient.NewScheduler(nil)
+			require.NoError(t, sched.Sync([]operatorclient.OperatorAdminSummary{
+				{ID: opID, OperatorConfig: operatorclient.OperatorConfig{Name: "substrate", URL: srv.URL}},
+			}))
+
+			rawDB, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = rawDB.Close() })
+			sqlxDB := sqlx.NewDb(rawDB, "postgres")
+			mock.ExpectQuery("SELECT jobs.id").
+				WillReturnRows(sqlmock.NewRows([]string{"id", "planned_end_date"}).AddRow("a-1", tt.plannedEnd))
+			if tt.wantForwarded {
+				mock.ExpectQuery("SELECT j.id").
+					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("a-1"))
+				mock.ExpectQuery("SELECT operator_id").
+					WillReturnRows(sqlmock.NewRows([]string{"operator_id"}).AddRow(opID.String()))
+			}
+
+			h := &HTTPHandlers{apps: &apps.Apps{DB: sqlxDB}, db: db.New(sqlxDB, ""), scheduler: sched}
+			e := echo.New()
+			e.POST("/vice/:id/resume", h.ResumeHandler)
+
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/vice/ext-1/resume", nil))
+
+			assert.Equal(t, tt.wantStatus, rec.Code, rec.Body.String())
+			assert.Equal(t, tt.wantForwarded, forwarded.Load())
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestOperatorHTTPError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"suspend unsupported", operatorclient.ErrSuspendNotSupported, http.StatusNotImplemented},
+		{"operator client error keeps its status", &operatorclient.HTTPStatusError{StatusCode: http.StatusConflict}, http.StatusConflict},
+		{"operator validation error keeps its status", &operatorclient.HTTPStatusError{StatusCode: http.StatusUnprocessableEntity}, http.StatusUnprocessableEntity},
+		{"operator auth failure is a 502", &operatorclient.HTTPStatusError{StatusCode: http.StatusUnauthorized}, http.StatusBadGateway},
+		{"operator forbidden is a 502", &operatorclient.HTTPStatusError{StatusCode: http.StatusForbidden}, http.StatusBadGateway},
+		{"operator server error is a 502", &operatorclient.HTTPStatusError{StatusCode: http.StatusInternalServerError}, http.StatusBadGateway},
+		{"network error is a 500", errors.New("connection refused"), http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var he *echo.HTTPError
+			require.ErrorAs(t, operatorHTTPError(tt.err), &he)
+			assert.Equal(t, tt.want, he.Code)
+		})
+	}
+	assert.NoError(t, operatorHTTPError(nil))
+}

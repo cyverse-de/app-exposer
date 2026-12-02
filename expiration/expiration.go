@@ -60,6 +60,10 @@ const (
 	// from pushing the next sweep — and with it the next round of terminations —
 	// arbitrarily far out.
 	DefaultNotificationBudget = 2 * time.Minute
+
+	// DefaultSuspendRetention is how long an analysis suspended at its time
+	// limit is kept before the sweep saves its outputs and ends it.
+	DefaultSuspendRetention = 7 * 24 * time.Hour
 )
 
 // completedMessage is recorded against an analysis that the DE marks Completed
@@ -81,6 +85,10 @@ type Init struct {
 	// before deferring the rest to the next sweep. Zero selects
 	// DefaultNotificationBudget.
 	NotificationBudget time.Duration
+
+	// SuspendRetention is how long an analysis suspended at its time limit is
+	// kept before it is ended. Zero selects DefaultSuspendRetention.
+	SuspendRetention time.Duration
 }
 
 // Worker runs the periodic expiration sweep.
@@ -92,6 +100,7 @@ type Worker struct {
 	sweepInterval      time.Duration
 	expiryWarning      time.Duration
 	notificationBudget time.Duration
+	suspendRetention   time.Duration
 	retries            *retryTracker
 }
 
@@ -114,6 +123,7 @@ func New(
 		sweepInterval:      init.SweepInterval,
 		expiryWarning:      init.ExpiryWarning,
 		notificationBudget: init.NotificationBudget,
+		suspendRetention:   init.SuspendRetention,
 		retries:            newRetryTracker(),
 	}
 	if w.sweepInterval <= 0 {
@@ -124,6 +134,9 @@ func New(
 	}
 	if w.notificationBudget <= 0 {
 		w.notificationBudget = DefaultNotificationBudget
+	}
+	if w.suspendRetention <= 0 {
+		w.suspendRetention = DefaultSuspendRetention
 	}
 	return w
 }

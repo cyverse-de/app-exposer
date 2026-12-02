@@ -1,4 +1,4 @@
-package main
+package operatorauth
 
 import (
 	"context"
@@ -117,7 +117,7 @@ func TestVerifyAndExtractTokenMalformed(t *testing.T) {
 func TestBuildSwaggerAuthConfigNilProvider(t *testing.T) {
 	// When provider is nil (API auth disabled), the Swagger endpoint must
 	// be zero-valued so Enabled() returns false even if a client ID is set.
-	cfg, err := buildSwaggerAuthConfig(nil, "some-client", "secret", "cookie-secret")
+	cfg, err := BuildSwaggerAuthConfig(nil, "some-client", "secret", "cookie-secret", nil)
 	require.NoError(t, err)
 	assert.False(t, cfg.Enabled(), "Enabled() must be false when provider is nil")
 	assert.Empty(t, cfg.Endpoint.AuthURL)
@@ -126,7 +126,7 @@ func TestBuildSwaggerAuthConfigNilProvider(t *testing.T) {
 
 func TestBuildSwaggerAuthConfigNoClientID(t *testing.T) {
 	// An empty client ID must disable the login flow regardless of provider.
-	cfg, err := buildSwaggerAuthConfig(nil, "", "", "")
+	cfg, err := BuildSwaggerAuthConfig(nil, "", "", "", nil)
 	require.NoError(t, err)
 	assert.False(t, cfg.Enabled())
 	assert.Nil(t, cfg.CookieSecret, "no cookie secret should be generated when client ID is absent")
@@ -159,7 +159,7 @@ func TestBuildSwaggerAuthConfigCookieSecret(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := buildSwaggerAuthConfig(provider, "swagger-client", "client-secret", tt.cookieSecretIn)
+			cfg, err := BuildSwaggerAuthConfig(provider, "swagger-client", "client-secret", tt.cookieSecretIn, nil)
 			require.NoError(t, err)
 			assert.True(t, cfg.Enabled(), "Enabled() must be true when provider and client ID are set")
 			assert.Equal(t, provider.Endpoint().AuthURL, cfg.Endpoint.AuthURL)
@@ -237,7 +237,7 @@ func TestParseAdminEntitlements(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, parseAdminEntitlements(tt.in))
+			assert.Equal(t, tt.want, ParseAdminEntitlements(tt.in))
 		})
 	}
 }

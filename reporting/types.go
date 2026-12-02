@@ -7,6 +7,7 @@ package reporting
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/cyverse-de/app-exposer/constants"
 	corev1 "k8s.io/api/core/v1"
@@ -36,6 +37,12 @@ type DeploymentInfo struct {
 	Port    int32    `json:"port"`
 	User    int64    `json:"user"`
 	Group   int64    `json:"group"`
+
+	// State and SuspendedAt carry the operator API's analysis state. Only
+	// listings synthesized for operators other than vice-operator set them,
+	// since vice-operator's analyses never suspend.
+	State       string     `json:"state,omitempty"`
+	SuspendedAt *time.Time `json:"suspendedAt,omitempty"`
 }
 
 // PodInfo tracks information about the pods for a VICE analysis.

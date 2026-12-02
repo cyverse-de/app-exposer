@@ -109,6 +109,7 @@ func main() {
 		maxConcurrentLaunches                = flag.Int("max-concurrent-launches", httphandlers.DefaultMaxConcurrentLaunches, "Upper bound on in-flight VICE launches per app-exposer instance; bursts beyond this return 503 so clients can back off.")
 		expirationSweepInterval              = flag.Duration("expiration-sweep-interval", expiration.DefaultSweepInterval, "How often to check running analyses for expiry warnings and terminations.")
 		expiryWarning                        = flag.Duration("expiry-warning", expiration.DefaultExpiryWarning, "How far ahead of an analysis's planned end date to send the short-notice expiry warning.")
+		suspendRetention                     = flag.Duration("suspend-retention", expiration.DefaultSuspendRetention, "How long an analysis suspended at its time limit is kept before its outputs are saved and it is ended. Applies only on operators that can suspend.")
 	)
 
 	var tracerCtx, cancel = context.WithCancel(context.Background())
@@ -397,7 +398,11 @@ func main() {
 	// Initialize and start the analysis expiration worker, which warns users
 	// about analyses nearing their time limit and terminates the ones that pass
 	// it. This ran as the standalone `timelord` service before it moved here.
-	startExpirationWorker(context.Background(), c, dbase, app.handlers.GetScheduler(), jobStatusBase(c), *expirationSweepInterval, *expiryWarning)
+	startExpirationWorker(context.Background(), c, dbase, app.handlers.GetScheduler(), jobStatusBase(c), expiration.Init{
+		SweepInterval:    *expirationSweepInterval,
+		ExpiryWarning:    *expiryWarning,
+		SuspendRetention: *suspendRetention,
+	})
 
 	log.Printf("listening on port %d", *listenPort)
 	log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", *listenPort), app.router))

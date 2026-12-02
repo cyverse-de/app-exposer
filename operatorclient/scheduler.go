@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 )
@@ -76,6 +77,11 @@ var (
 	// could run it. Distinct from ErrNoCompatibleOperator so the caller can
 	// tell "wrong vendor" apart from "right vendor, wrong model".
 	ErrNoCompatibleModel = errors.New("no operator advertises a compatible GPU model")
+
+	// ErrNoCapableOperator means every v1 operator that could otherwise take
+	// the analysis lacks a feature or spec version it needs (see
+	// opapi.AnalysisSpec.UnsupportedFeature).
+	ErrNoCapableOperator = errors.New("no operator supports the features the analysis needs")
 )
 
 // vendorCompatible reports whether an operator advertising vendor `have`
@@ -174,24 +180,33 @@ func (s *Scheduler) Sync(summaries []OperatorAdminSummary) error {
 // The first operator with available capacity gets the analysis. This
 // minimizes usage of later (potentially more expensive) clusters.
 func (s *Scheduler) LaunchAnalysis(ctx context.Context, bundle *AnalysisBundle) (uuid.UUID, string, error) {
-	return s.launchOnFirstCapable(ctx, bundle.AnalysisID, bundle.RequestedGPUVendor(), bundle.RequestedGPUModels(),
+	return s.launchOnFirstCapable(ctx, bundle.AnalysisID, bundle.RequestedGPUVendor(), bundle.RequestedGPUModels(), nil,
 		func(ctx context.Context, op *Client, _ *CapacityResponse) error {
 			return op.Launch(ctx, bundle)
 		})
 }
 
 // LaunchAnalysisSpec routes a VICESpec to the first capable operator, choosing
-// the wire format per operator: an operator whose advertised SpecVersion covers
-// the spec receives the spec (operator-side construction); an older,
-// spec-unaware operator receives a legacy AnalysisBundle instead. legacyBundle
+// the wire format per operator: a v1 operator, or a legacy one whose advertised
+// SpecVersion covers the spec, receives the spec (operator-side construction);
+// an older, spec-unaware operator receives a legacy AnalysisBundle instead.
+// v1 operators lacking a feature the spec needs are skipped. legacyBundle
 // builds that bundle on demand and is only called when a spec-unaware operator
 // is actually selected, so the common all-spec-aware path never pays to build
 // it. GPU vendor/model matching reads the spec directly rather than parsing a
 // built Deployment.
 func (s *Scheduler) LaunchAnalysisSpec(ctx context.Context, spec *VICESpec, legacyBundle func() (*AnalysisBundle, error)) (uuid.UUID, string, error) {
-	return s.launchOnFirstCapable(ctx, spec.AnalysisID, spec.RequestedGPUVendor(), spec.RequestedGPUModels(),
+	return s.launchOnFirstCapable(ctx, spec.AnalysisID, spec.RequestedGPUVendor(), spec.RequestedGPUModels(), spec,
 		func(ctx context.Context, op *Client, capResp *CapacityResponse) error {
-			if capResp.SupportsSpecVersion(spec.SpecVersion) {
+			info, err := op.Info(ctx)
+			if err != nil {
+				return err
+			}
+			specAware := capResp.SupportsSpecVersion(spec.SpecVersion)
+			if info != nil {
+				specAware = info.SupportsSpecVersion(spec.SpecVersion)
+			}
+			if specAware {
 				return op.LaunchSpec(ctx, spec)
 			}
 			log.Infof("operator %s does not support spec version %d (reports %d); falling back to legacy bundle",
@@ -205,15 +220,17 @@ func (s *Scheduler) LaunchAnalysisSpec(ctx context.Context, spec *VICESpec, lega
 }
 
 // launchOnFirstCapable tries operators in priority order and invokes launch on
-// the first one that passes the draining/capacity/GPU-vendor/GPU-model gates,
-// falling through on capacity races and transient failures. It is the shared
-// core of LaunchAnalysis (legacy bundle) and LaunchAnalysisSpec (spec); the two
-// differ only in how GPU requirements are sourced and what launch does.
+// the first one that passes the draining/capacity/feature/GPU-vendor/GPU-model
+// gates, falling through on capacity races and transient failures. It is the
+// shared core of LaunchAnalysis (legacy bundle) and LaunchAnalysisSpec (spec);
+// the two differ in how GPU requirements are sourced, whether a spec is
+// available for the v1 feature gate (nil for bundles), and what launch does.
 func (s *Scheduler) launchOnFirstCapable(
 	ctx context.Context,
 	analysisID AnalysisID,
 	wantVendor string,
 	wantModels []string,
+	spec *VICESpec,
 	launch func(context.Context, *Client, *CapacityResponse) error,
 ) (uuid.UUID, string, error) {
 	s.mu.RLock()
@@ -230,12 +247,13 @@ func (s *Scheduler) launchOnFirstCapable(
 	// capacity" / "no compatible vendor" / "no compatible model" and
 	// preserve the last underlying error for diagnostics.
 	var (
-		capacityErrors   int
-		transientErrors  int
-		vendorMismatches int
-		modelMismatches  int
-		drainingSkips    int
-		lastTransient    error
+		capacityErrors    int
+		transientErrors   int
+		vendorMismatches  int
+		modelMismatches   int
+		featureMismatches int
+		drainingSkips     int
+		lastTransient     error
 	)
 
 	for _, op := range clients {
@@ -258,6 +276,17 @@ func (s *Scheduler) launchOnFirstCapable(
 		if !cap.HasCapacity() {
 			log.Infof("operator %s at capacity (%d/%d)", op.Name(), cap.RunningAnalyses, cap.MaxAnalyses)
 			continue
+		}
+
+		// Skip v1 operators that can't build the spec. Unlike the legacy
+		// vendor gate below, this rejects GPU work on an operator that
+		// advertises no GPU support instead of treating it as compatible.
+		if spec != nil {
+			if missing := unsupportedBy(ctx, op, spec); missing != "" {
+				featureMismatches++
+				log.Infof("operator %s lacks %s needed by analysis %s; skipping", op.Name(), missing, analysisID)
+				continue
+			}
 		}
 
 		// Skip operators whose GPU vendor doesn't match the bundle's
@@ -338,18 +367,41 @@ func (s *Scheduler) launchOnFirstCapable(
 			wantModels, analysisID, ErrNoCompatibleModel)
 	}
 
+	// Every remaining v1 operator lacked a feature or spec version the
+	// analysis needs.
+	if featureMismatches > 0 && capacityErrors+featureMismatches+vendorMismatches+modelMismatches+drainingSkips == len(clients) {
+		return uuid.Nil, "", fmt.Errorf("no operator can run analysis %s: %w", analysisID, ErrNoCapableOperator)
+	}
+
 	// At least one operator passed capacity check then failed the launch for
 	// transient reasons, and every operator is now accounted for by some
 	// skip/failure bucket. Surface the last transient error so the caller can
 	// distinguish it from a real "all at capacity" situation. The message says
 	// "could not accept" rather than "unhealthy" because the accounted-for set
 	// may also include draining or at-capacity operators, which aren't unhealthy.
-	if transientErrors > 0 && capacityErrors+transientErrors+vendorMismatches+modelMismatches+drainingSkips == len(clients) {
+	if transientErrors > 0 && capacityErrors+transientErrors+vendorMismatches+modelMismatches+featureMismatches+drainingSkips == len(clients) {
 		return uuid.Nil, "", fmt.Errorf("no operator could accept analysis %s (%d operators, last transient error): %w",
 			analysisID, len(clients), lastTransient)
 	}
 
 	return uuid.Nil, "", ErrAllOperatorsExhausted
+}
+
+// unsupportedBy names what a v1 operator is missing to run spec ("" when it
+// can, or when it is a legacy operator with no feature list). vice-operator
+// still accepts legacy bundles, so a missing spec version only disqualifies
+// other kinds; that keeps vice-operator's --disable-spec-launch rollback
+// working. Capacity has already resolved the operator's info, so the lookup
+// is a cache hit.
+func unsupportedBy(ctx context.Context, op *Client, spec *VICESpec) string {
+	info, err := op.Info(ctx)
+	if err != nil || info == nil {
+		return ""
+	}
+	if !info.SupportsSpecVersion(spec.SpecVersion) && info.OperatorKind != opapi.OperatorKindVICE {
+		return fmt.Sprintf("spec version %d", spec.SpecVersion)
+	}
+	return spec.UnsupportedFeature(info.Features)
 }
 
 // Clients returns a copy of all operator clients so callers can iterate for

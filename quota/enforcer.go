@@ -15,7 +15,7 @@ import (
 
 	"github.com/cyverse-de/app-exposer/apps"
 	"github.com/cyverse-de/app-exposer/common"
-	"github.com/cyverse-de/app-exposer/constants"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorclient"
 	"github.com/cyverse-de/model/v10"
 	"github.com/cyverse-de/p/go/qms"
@@ -131,39 +131,37 @@ func (e *Enforcer) countJobsForUser(ctx context.Context, username string) (int, 
 			defer wg.Done()
 			// Filter by username server-side so we don't decode a large
 			// cluster-wide listing just to count one user's jobs.
-			params := url.Values{}
-			params.Set(constants.UsernameLabel, username)
-			info, err := c.Listing(ctx, params)
+			analyses, err := c.ListAnalyses(ctx, map[string]string{opapi.FilterUsername: username})
 			if err != nil {
 				results[idx] = result{listingErr: err}
 				return
 			}
 
 			count := 0
-			for _, d := range info.Deployments {
+			for _, a := range analyses {
 				// The cluster knows the analysis exists, but the quota
 				// only counts jobs in active statuses (not Failed,
 				// Completed, or Canceled). Consult the DB for the
 				// authoritative status.
-				status, err := e.apps.GetAnalysisStatus(ctx, d.AnalysisID)
+				status, err := e.apps.GetAnalysisStatus(ctx, a.AnalysisID)
 				if err != nil {
-					// ErrNoRows = the deployment is labeled with an
-					// analysis id that has no DB row. Legitimate edge
-					// case: the analysis may have been purged from the
-					// DB while the K8s resources linger, or the
-					// deployment may belong to a different subsystem
-					// that reuses the analysis-id label. We can't count
+					// ErrNoRows = the operator lists an analysis id
+					// that has no DB row. Legitimate edge case: the
+					// analysis may have been purged from the DB while
+					// its cluster resources linger, or they may belong
+					// to a different subsystem that reuses the
+					// analysis-id label. We can't count
 					// something we have no authoritative status for, so
 					// skip it.
 					if stderrors.Is(err, sql.ErrNoRows) {
-						log.Debugf("no DB row for analysis %s referenced by deployment %s; not counting", d.AnalysisID, d.Name)
+						log.Debugf("no DB row for analysis %s listed by operator %s; not counting", a.AnalysisID, c.Name())
 						continue
 					}
 					// Any other error means the DB itself is in trouble
 					// (connection lost, timeout, etc.). Propagate so the
 					// caller returns 500 and the user retries rather
 					// than getting a silently-wrong quota decision.
-					results[idx] = result{dbErr: fmt.Errorf("looking up status for analysis %s: %w", d.AnalysisID, err)}
+					results[idx] = result{dbErr: fmt.Errorf("looking up status for analysis %s: %w", a.AnalysisID, err)}
 					return
 				}
 				if shouldCountStatus(status) {

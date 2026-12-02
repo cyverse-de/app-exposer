@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cyverse-de/app-exposer/db"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorclient"
 )
 
@@ -55,6 +56,10 @@ func (w *Worker) terminateExpired(ctx context.Context) []*db.Analysis {
 
 		if client == nil {
 			w.markCompleted(ctx, analysis)
+			continue
+		}
+
+		if w.suspendInstead(ctx, analysis, client) {
 			continue
 		}
 
@@ -167,4 +172,102 @@ func (w *Worker) terminate(ctx context.Context, analysis *db.Analysis, client *o
 			analysis.ID, client.Name(), err,
 		)
 	}
+}
+
+// expiryAction is what the sweep does with an expired analysis on an operator
+// that can suspend.
+type expiryAction int
+
+const (
+	// actionTerminate saves outputs and exits, as on operators that can't
+	// suspend.
+	actionTerminate expiryAction = iota
+	// actionSuspend checkpoints the analysis instead of ending it.
+	actionSuspend
+	// actionWait leaves the analysis alone this sweep.
+	actionWait
+)
+
+// decideExpiry chooses how to handle an expired analysis on a suspend-capable
+// operator. Within retention after its planned end date it is kept suspended;
+// after that it is terminated whatever its state. Retention runs from the
+// planned end date, not from the latest suspend, so resuming and re-suspending
+// an expired analysis can't extend it. States with nothing worth preserving
+// (never started, already ending) are terminated straight away.
+func decideExpiry(a *opapi.Analysis, plannedEnd *time.Time, retention time.Duration, now time.Time) expiryAction {
+	if plannedEnd == nil || !now.Before(plannedEnd.Add(retention)) {
+		return actionTerminate
+	}
+	switch a.State {
+	case opapi.StateSuspended, opapi.StateSuspending:
+		return actionWait
+	case opapi.StateRunning, opapi.StateResuming:
+		return actionSuspend
+	default:
+		return actionTerminate
+	}
+}
+
+// suspendInstead handles an expired analysis on an operator that can suspend,
+// reporting whether it did so. It returns false, leaving the analysis to
+// terminate, when the operator can't suspend it or its retention has run out.
+// Transient failures return true, so the next sweep retries; they can't delay
+// a termination past retention, because decideExpiry runs first next time.
+func (w *Worker) suspendInstead(ctx context.Context, analysis *db.Analysis, client *operatorclient.Client) bool {
+	info, err := client.Info(ctx)
+	if err != nil {
+		log.Errorf("checking whether operator %s can suspend expired analysis %s failed; "+
+			"this usually means the operator is unreachable. Will retry next sweep: %v", client.Name(), analysis.ID, err)
+		return true
+	}
+	if info == nil || !info.Features.Suspend {
+		return false
+	}
+
+	a, err := client.GetAnalysis(ctx, analysis.ID)
+	if operatorclient.IsNotFound(err) {
+		return false
+	}
+	if err != nil {
+		log.Errorf("describing expired analysis %s on operator %s failed; this usually means the operator is "+
+			"unreachable. Will retry next sweep: %v", analysis.ID, client.Name(), err)
+		return true
+	}
+
+	switch decideExpiry(a, analysis.PlannedEndDate, w.suspendRetention, time.Now()) {
+	case actionTerminate:
+		log.Infof("ending expired analysis %s in state %s (planned end %v, suspend retention %s)",
+			analysis.ID, a.State, analysis.PlannedEndDate, w.suspendRetention)
+		return false
+	case actionSuspend:
+		if w.extendedSinceListed(ctx, analysis) {
+			return true
+		}
+		log.Infof("suspending analysis %s (external %s) on operator %s: it is past its planned end date",
+			analysis.ID, analysis.ExternalID, client.Name())
+		var se *operatorclient.HTTPStatusError
+		err := client.Suspend(ctx, analysis.ID)
+		if errors.As(err, &se) && se.StatusCode >= 400 && se.StatusCode < 500 {
+			log.Warnf("operator %s refused to suspend expired analysis %s (status %d), which usually means it is "+
+				"in a state that can't be checkpointed; ending it instead", client.Name(), analysis.ID, se.StatusCode)
+			return false
+		}
+		if err != nil {
+			log.Errorf("suspending expired analysis %s on operator %s failed; this usually means the operator "+
+				"is unreachable. Will retry next sweep: %v", analysis.ID, client.Name(), err)
+		}
+	}
+	return true
+}
+
+// extendedSinceListed reports whether the analysis's time limit was extended
+// after this sweep listed it, so a suspend now would undo the extension.
+func (w *Worker) extendedSinceListed(ctx context.Context, analysis *db.Analysis) bool {
+	current, err := w.db.GetAnalysisByExternalID(ctx, analysis.ExternalID)
+	if err != nil {
+		log.Errorf("re-reading the time limit of analysis %s before suspending it failed; this usually means "+
+			"the database is unavailable. Will retry next sweep: %v", analysis.ID, err)
+		return true
+	}
+	return current.PlannedEndDate != nil && current.PlannedEndDate.After(time.Now())
 }

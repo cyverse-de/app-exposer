@@ -1,17 +1,12 @@
 package httphandlers
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"sync"
 
-	"github.com/cyverse-de/app-exposer/constants"
-	"github.com/cyverse-de/app-exposer/operatorclient"
-	"github.com/cyverse-de/app-exposer/reporting"
 	"github.com/labstack/echo/v4"
 )
 
@@ -53,11 +48,8 @@ func (h *HTTPHandlers) AdminCanonicalURLHandler(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "host path parameter is required")
 	}
 
-	client, opErrs, err := h.findOperatorForSubdomain(ctx, subdomain)
-	if err != nil {
-		return err
-	}
-	if client == nil {
+	match, opErrs := h.findAnalysisBySubdomain(ctx, subdomain)
+	if match == nil {
 		if len(opErrs) > 0 {
 			log.Errorf("canonical-url lookup degraded for subdomain %s: %+v", subdomain, opErrs)
 			return c.JSON(http.StatusBadGateway, aggregatedFailureResponse{
@@ -68,6 +60,7 @@ func (h *HTTPHandlers) AdminCanonicalURLHandler(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, fmt.Sprintf("no operator owns subdomain %s", subdomain))
 	}
 
+	client := match.client
 	op, err := h.db.GetOperatorByID(ctx, client.ID())
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -94,48 +87,6 @@ func (h *HTTPHandlers) AdminCanonicalURLHandler(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, CanonicalURLResponse{URL: canonical})
-}
-
-// findOperatorForSubdomain queries every configured operator in parallel for
-// the given subdomain and returns the first client whose listing contained
-// any deployments. Returns nil client with a (possibly empty) opErrs slice
-// when no operator claims the subdomain.
-func (h *HTTPHandlers) findOperatorForSubdomain(ctx context.Context, subdomain string) (*operatorclient.Client, []OperatorError, error) {
-	clients := h.scheduler.Clients()
-	if len(clients) == 0 {
-		return nil, nil, nil
-	}
-
-	params := url.Values{}
-	params.Set(constants.SubdomainLabel, subdomain)
-
-	type result struct {
-		info *reporting.ResourceInfo
-		err  error
-	}
-	results := make([]result, len(clients))
-
-	var wg sync.WaitGroup
-	for i, client := range clients {
-		wg.Go(func() {
-			info, err := client.Listing(ctx, params)
-			results[i] = result{info: info, err: err}
-		})
-	}
-	wg.Wait()
-
-	var opErrs []OperatorError
-	var match *operatorclient.Client
-	for i, r := range results {
-		if r.err != nil {
-			opErrs = append(opErrs, OperatorError{Operator: clients[i].Name(), Error: r.err.Error()})
-			continue
-		}
-		if match == nil && r.info != nil && len(r.info.Deployments) > 0 {
-			match = clients[i]
-		}
-	}
-	return match, opErrs, nil
 }
 
 // buildCanonicalURL takes an operator base URL (e.g. "https://sandbox.cyverse.rocks"

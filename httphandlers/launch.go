@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/cyverse-de/app-exposer/common"
@@ -15,6 +14,7 @@ import (
 	"github.com/cyverse-de/app-exposer/incluster"
 	"github.com/cyverse-de/app-exposer/operatorclient"
 	"github.com/cyverse-de/app-exposer/permissions"
+	"github.com/cyverse-de/app-exposer/resourcing"
 	"github.com/cyverse-de/model/v10"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -139,20 +139,10 @@ func (h *HTTPHandlers) launchAsync(job *model.Job, gpusReserved int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	// Pre-build the deployment locally to calculate millicores reservation
-	// and validate resource requirements. NOTE: this uses app-exposer's
-	// resourcing defaults, not the target operator's ResourceDefaults. For
-	// spec-path launches on an operator whose defaults differ, the reserved
-	// millicores may be slightly off; unifying this is Phase 4 follow-up work
-	// once every operator runs the spec path.
-	deployment, err := h.incluster.GetDeployment(ctx, job)
-	if err != nil {
-		log.Errorf("async launch %s: failed to get deployment: %v", job.ID, err)
-		h.failLaunch(ctx, job, fmt.Sprintf("failed to build deployment: %v", err))
-		return
-	}
-
-	millicores, err := incluster.GetMillicoresFromDeployment(deployment)
+	// Reserve millicores from the analysis container's CPU limit. This uses
+	// app-exposer's resourcing defaults, not the target operator's, because
+	// the reservation is recorded before an operator is chosen.
+	millicores, err := incluster.MillicoresFromRequirements(resourcing.Requirements(job))
 	if err != nil {
 		log.Errorf("async launch %s: failed to get millicores: %v", job.ID, err)
 		h.failLaunch(ctx, job, fmt.Sprintf("failed to get millicores: %v", err))
@@ -332,15 +322,9 @@ func (h *HTTPHandlers) URLReadyHandler(c echo.Context) error {
 
 	host := c.Param("host")
 
-	params := url.Values{}
-	params.Set(constants.SubdomainLabel, host)
-
 	// Search all operators for the analysis with this subdomain.
-	listing, opErrs, err := h.aggregateListing(ctx, params)
-	if err != nil {
-		return err
-	}
-	if len(listing.Deployments) == 0 {
+	match, opErrs := h.findAnalysisBySubdomain(ctx, host)
+	if match == nil {
 		// Distinguish "truly missing" from "all operators unreachable": a 404
 		// for a still-running analysis whose operator is down would have users
 		// staring at a misleading error.
@@ -348,14 +332,9 @@ func (h *HTTPHandlers) URLReadyHandler(c echo.Context) error {
 			log.Errorf("url-ready lookup degraded for subdomain %s: %+v", host, opErrs)
 			return echo.NewHTTPError(http.StatusBadGateway, "operator listing unavailable")
 		}
-		return echo.NewHTTPError(http.StatusNotFound, fmt.Sprintf("no deployment found for subdomain %s", host))
+		return echo.NewHTTPError(http.StatusNotFound, fmt.Sprintf("no analysis found for subdomain %s", host))
 	}
-
-	externalID := listing.Deployments[0].ExternalID
-	analysisID, err := h.apps.GetAnalysisIDByExternalID(ctx, externalID)
-	if err != nil {
-		return err
-	}
+	analysisID := match.analysis.AnalysisID
 
 	// Make sure the user has permissions to look up info about this analysis.
 	p := &permissions.Permissions{
@@ -400,27 +379,16 @@ func (h *HTTPHandlers) AdminURLReadyHandler(c echo.Context) error {
 	ctx := c.Request().Context()
 	host := c.Param("host")
 
-	params := url.Values{}
-	params.Set(constants.SubdomainLabel, host)
-
 	// Search all operators for the analysis with this subdomain.
-	listing, opErrs, err := h.aggregateListing(ctx, params)
-	if err != nil {
-		return err
-	}
-	if len(listing.Deployments) == 0 {
+	match, opErrs := h.findAnalysisBySubdomain(ctx, host)
+	if match == nil {
 		if len(opErrs) > 0 {
 			log.Errorf("admin url-ready lookup degraded for subdomain %s: %+v", host, opErrs)
 			return echo.NewHTTPError(http.StatusBadGateway, "operator listing unavailable")
 		}
-		return echo.NewHTTPError(http.StatusNotFound, fmt.Sprintf("no deployment found for subdomain %s", host))
+		return echo.NewHTTPError(http.StatusNotFound, fmt.Sprintf("no analysis found for subdomain %s", host))
 	}
-
-	externalID := listing.Deployments[0].ExternalID
-	analysisID, err := h.apps.GetAnalysisIDByExternalID(ctx, externalID)
-	if err != nil {
-		return err
-	}
+	analysisID := match.analysis.AnalysisID
 
 	data, err := h.checkURLReady(ctx, analysisID)
 	if err != nil {

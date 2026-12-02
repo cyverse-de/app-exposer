@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
+
 	"github.com/cyverse-de/app-exposer/common"
 	"github.com/cyverse-de/app-exposer/constants"
 	"github.com/cyverse-de/app-exposer/operatorclient"
@@ -19,9 +21,7 @@ import (
 )
 
 // PermissionsResponse is the response body for HandleGetPermissions.
-type PermissionsResponse struct {
-	AllowedUsers []string `json:"allowedUsers"`
-}
+type PermissionsResponse = opapi.Permissions
 
 // findPermissionsConfigMap locates the permissions ConfigMap for an analysis
 // by its analysis-id label and permissions- name prefix.

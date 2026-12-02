@@ -207,6 +207,16 @@ components:
         group:
           type: integer
           format: int64
+        state:
+          type: string
+          description: >
+            The analysis state reported by the operator API (for example running or suspended).
+            Only present for analyses on operators other than vice-operator. A suspended analysis
+            is still Running as far as the DE job status is concerned.
+        suspendedAt:
+          type: string
+          format: date-time
+          description: When the analysis was suspended. Only present while it is suspended.
         command:
           type: array
           items:
@@ -393,7 +403,10 @@ paths:
   /vice/listing/deployments:
     get:
       summary: List Deployments
-      description:  Lists deployment resources for in-cluster VICE analyses, optionally filtered by labels provided in the query.
+      deprecated: true
+      description: >
+        Lists deployment resources for in-cluster VICE analyses, optionally filtered by labels provided in the query.
+        Deprecated: these are Kubernetes resource shapes. Only vice-operator clusters return them natively; for other operators (such as substrate-operator) app-exposer synthesizes one deployment and one pod entry per analysis, and returns no ConfigMaps, Services, or routes.
       parameters:
         - $ref: '#/components/parameters/analysisName'
         - $ref: '#/components/parameters/appID'
@@ -417,7 +430,10 @@ paths:
   /vice/listing/pods:
     get:
       summary: List Pods
-      description: Lists pod resources for in-cluster VICE analyses, optionally filtered by labels provided in the query.
+      deprecated: true
+      description: >
+        Lists pod resources for in-cluster VICE analyses, optionally filtered by labels provided in the query.
+        Deprecated: these are Kubernetes resource shapes. Only vice-operator clusters return them natively; for other operators (such as substrate-operator) app-exposer synthesizes one deployment and one pod entry per analysis, and returns no ConfigMaps, Services, or routes.
       parameters:
         - $ref: '#/components/parameters/analysisName'
         - $ref: '#/components/parameters/appID'
@@ -441,7 +457,10 @@ paths:
   /vice/listing/configmaps:
     get:
       summary: List ConfigMaps
-      description: Lists ConfigMaps for in-cluster VICE analyses, optionally filtering them by the labels provided in the query.
+      deprecated: true
+      description: >
+        Lists ConfigMaps for in-cluster VICE analyses, optionally filtering them by the labels provided in the query.
+        Deprecated: these are Kubernetes resource shapes. Only vice-operator clusters return them natively; for other operators (such as substrate-operator) app-exposer synthesizes one deployment and one pod entry per analysis, and returns no ConfigMaps, Services, or routes.
       parameters:
         - $ref: '#/components/parameters/analysisName'
         - $ref: '#/components/parameters/appID'
@@ -465,7 +484,10 @@ paths:
   /vice/listing/services:
     get:
       summary: List Services
-      description: Lists Service resources for in-cluster VICE analyses, optionally filtering them by the labels provided in the query.
+      deprecated: true
+      description: >
+        Lists Service resources for in-cluster VICE analyses, optionally filtering them by the labels provided in the query.
+        Deprecated: these are Kubernetes resource shapes. Only vice-operator clusters return them natively; for other operators (such as substrate-operator) app-exposer synthesizes one deployment and one pod entry per analysis, and returns no ConfigMaps, Services, or routes.
       parameters:
         - $ref: '#/components/parameters/analysisName'
         - $ref: '#/components/parameters/appID'
@@ -489,7 +511,10 @@ paths:
   /vice/listing/routes:
     get:
       summary: List HTTPRoutes
-      description: Lists HTTP route resources for in-cluster VICE analyses, optionally filtering them by the labels provided in the query.
+      deprecated: true
+      description: >
+        Lists HTTP route resources for in-cluster VICE analyses, optionally filtering them by the labels provided in the query.
+        Deprecated: these are Kubernetes resource shapes. Only vice-operator clusters return them natively; for other operators (such as substrate-operator) app-exposer synthesizes one deployment and one pod entry per analysis, and returns no ConfigMaps, Services, or routes.
       parameters:
         - $ref: '#/components/parameters/analysisName'
         - $ref: '#/components/parameters/appID'
@@ -577,6 +602,47 @@ paths:
       responses:
         '200':
           description: OK
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /vice/{id}/suspend:
+    post:
+      summary: Suspend the analysis.
+      description: >
+        Checkpoints the analysis and frees its compute. The DE still reports it Running;
+        resuming restores it where it left off. Only analyses on an operator that supports
+        suspension can be suspended.
+      parameters:
+        - $ref: '#/components/parameters/externalIDInPath'
+      responses:
+        '200':
+          description: The operator accepted the suspend request.
+        '404':
+          description: No analysis or operator was found for the external ID.
+        '409':
+          description: The analysis can't be suspended in its current state.
+        '501':
+          description: The analysis's operator can't suspend analyses.
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /vice/{id}/resume:
+    post:
+      summary: Resume a suspended analysis.
+      description: >
+        Restores a suspended analysis from its checkpoint. An analysis that has
+        reached its time limit can't be resumed; extending its time limit resumes it.
+      parameters:
+        - $ref: '#/components/parameters/externalIDInPath'
+      responses:
+        '200':
+          description: The operator accepted the resume request.
+        '404':
+          description: No analysis or operator was found for the external ID.
+        '409':
+          description: The analysis isn't suspended or has reached its time limit.
+        '501':
+          description: The analysis's operator can't suspend analyses.
         '500':
           $ref: '#/components/responses/InternalError'
 

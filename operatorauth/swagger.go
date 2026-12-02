@@ -1,4 +1,7 @@
-package main
+// Package operatorauth holds the API authentication shared by the operators:
+// Keycloak bearer-token checks with an admin gate, and the session-cookie login
+// flow that protects the Swagger UI.
+package operatorauth
 
 import (
 	"context"
@@ -13,7 +16,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/cyverse-de/app-exposer/operator"
+	"github.com/cyverse-de/app-exposer/common"
 	"github.com/labstack/echo/v4"
 	"golang.org/x/oauth2"
 )
@@ -24,6 +27,8 @@ const (
 	stateMaxAge          = 300              // 5 minutes for the CSRF state cookie.
 	tokenExchangeTimeout = 10 * time.Second // Prevents a hung IdP from stalling the callback handler.
 )
+
+var log = common.Log
 
 // tokenExchangeHTTPClient is used for OAuth token-endpoint calls. The default
 // http.Client has no timeout, which allows an unresponsive identity provider
@@ -38,11 +43,14 @@ type SwaggerAuthConfig struct {
 	ClientID     string          // OAuth2 client ID (authorization code flow).
 	ClientSecret string          // OAuth2 client secret.
 	CookieSecret []byte          // HMAC key for signing session cookies.
+	// LoginPage renders the login page around the authorization URL.
+	LoginPage func(authLink string) (string, error)
 }
 
-// Enabled returns true when enough configuration is present for the login flow.
+// Enabled returns true when enough configuration is present for the login
+// flow. A nil config is disabled.
 func (c *SwaggerAuthConfig) Enabled() bool {
-	return c.ClientID != "" && c.Endpoint.AuthURL != ""
+	return c != nil && c.ClientID != "" && c.Endpoint.AuthURL != ""
 }
 
 // oauth2Config returns a fresh OAuth2 config bound to the given redirect URI.
@@ -98,9 +106,9 @@ func verifyAndExtractToken(cookie string, key []byte) (string, error) {
 	return string(token), nil
 }
 
-// swaggerSessionMiddleware redirects unauthenticated users to the login page.
+// SessionMiddleware redirects unauthenticated users to the login page.
 // Requests to /docs/login, /docs/callback, and /docs/logout bypass this check.
-func swaggerSessionMiddleware(verifier *oidc.IDTokenVerifier, cfg *SwaggerAuthConfig) echo.MiddlewareFunc {
+func SessionMiddleware(verifier *oidc.IDTokenVerifier, cfg *SwaggerAuthConfig) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			path := c.Request().URL.Path
@@ -131,8 +139,8 @@ func swaggerSessionMiddleware(verifier *oidc.IDTokenVerifier, cfg *SwaggerAuthCo
 	}
 }
 
-// handleLogin serves the login page with a "Login with Keycloak" button.
-func handleLogin(cfg *SwaggerAuthConfig) echo.HandlerFunc {
+// HandleLogin serves the login page with a "Login with Keycloak" button.
+func HandleLogin(cfg *SwaggerAuthConfig) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		// Generate a random state parameter for CSRF protection.
 		stateBytes := make([]byte, 16)
@@ -157,7 +165,11 @@ func handleLogin(cfg *SwaggerAuthConfig) echo.HandlerFunc {
 		// in one place.
 		authLink := cfg.oauth2Config(buildRedirectURI(c)).AuthCodeURL(state)
 
-		html, err := operator.LoginPageHTML(authLink)
+		if cfg.LoginPage == nil {
+			log.Error("Swagger login enabled without a login page renderer; this is a startup wiring bug")
+			return echo.NewHTTPError(http.StatusInternalServerError, "login page unavailable")
+		}
+		html, err := cfg.LoginPage(authLink)
 		if err != nil {
 			log.Errorf("rendering login page: %v", err)
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to render login page")
@@ -166,8 +178,8 @@ func handleLogin(cfg *SwaggerAuthConfig) echo.HandlerFunc {
 	}
 }
 
-// handleCallback exchanges the authorization code for tokens and sets a session cookie.
-func handleCallback(cfg *SwaggerAuthConfig, verifier *oidc.IDTokenVerifier) echo.HandlerFunc {
+// HandleCallback exchanges the authorization code for tokens and sets a session cookie.
+func HandleCallback(cfg *SwaggerAuthConfig, verifier *oidc.IDTokenVerifier) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		// Validate CSRF state.
 		stateCookie, err := c.Cookie(stateCookieName)
@@ -240,8 +252,8 @@ func handleCallback(cfg *SwaggerAuthConfig, verifier *oidc.IDTokenVerifier) echo
 	}
 }
 
-// handleLogout clears the session cookie and redirects to the login page.
-func handleLogout() echo.HandlerFunc {
+// HandleLogout clears the session cookie and redirects to the login page.
+func HandleLogout() echo.HandlerFunc {
 	return func(c echo.Context) error {
 		clearSessionCookie(c)
 		return c.Redirect(http.StatusFound, "/docs/login")

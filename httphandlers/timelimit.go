@@ -43,10 +43,13 @@ func (h *HTTPHandlers) TimeLimitUpdateHandler(c echo.Context) error {
 		return idErr
 	}
 
-	timelimit, err := h.incluster.UpdateTimeLimit(ctx, user, id)
+	timelimit, wasExpired, err := h.incluster.UpdateTimeLimit(ctx, user, id)
 	if err != nil {
 		log.Error(err)
 		return err
+	}
+	if wasExpired {
+		h.resumeAfterExtension(ctx, id)
 	}
 
 	return c.JSON(http.StatusOK, timelimit)
@@ -81,9 +84,12 @@ func (h *HTTPHandlers) AdminTimeLimitUpdateHandler(c echo.Context) error {
 		return err
 	}
 
-	outputMap, err := h.incluster.UpdateTimeLimit(ctx, user, id)
+	outputMap, wasExpired, err := h.incluster.UpdateTimeLimit(ctx, user, id)
 	if err != nil {
 		return err
+	}
+	if wasExpired {
+		h.resumeAfterExtension(ctx, id)
 	}
 
 	return c.JSON(http.StatusOK, outputMap)
