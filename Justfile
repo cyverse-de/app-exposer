@@ -8,7 +8,7 @@ build-flags := ""
 
 default: build
 
-build: docs operator-docs app-exposer vice-operator vice-operator-tool vice-operator-token workflow-builder vice-export vice-import vice-launch vice-list vice-bundle vice-userid
+build: docs operator-docs app-exposer vice-operator vice-operator-tool substrate-operator vice-operator-token workflow-builder vice-export vice-import vice-launch vice-list vice-bundle vice-userid
 
 build-image:
     {{ container-runtime }} build -f {{ build-context}}/{{ dockerfile }} -t {{ image-name }}:{{ tag }} --platform {{ platform }} {{ build-flags }} {{ build-context}}
@@ -64,6 +64,10 @@ vice-operator:
 vice-operator-tool:
     go build -o bin/vice-operator-tool cmd/vice-operator-tool/*.go
 
+# substrate-operator is a nested module, so it builds from its own directory.
+substrate-operator:
+    cd substrate-operator && go build -o ../bin/substrate-operator .
+
 vice-operator-token:
     go build -o bin/vice-operator-token cmd/vice-operator-token/*.go
 
@@ -112,6 +116,24 @@ test-operator:
 test-operatorclient:
     go test ./operatorclient/...
 
+test-operatorapi:
+    go test ./operatorapi/...
+
+test-operatorauth:
+    go test ./operatorauth/...
+
+# Validates operatorapi/v1/openapi.yaml and checks it documents every v1 route.
+operator-api-lint:
+    go test ./operatorapi/v1 -run TestOpenAPIDocument
+
+# Runs the operator API v1 contract suite against both operators.
+test-conformance:
+    go test ./operator -run TestV1Conformance
+    cd substrate-operator && go test ./substrateop -run TestConformance
+
+test-substrate-operator:
+    cd substrate-operator && go test ./...
+
 test-reconciler:
     go test ./reconciler/...
 
@@ -142,7 +164,7 @@ test-vice-bundle:
 test-vice-userid:
     go test ./cmd/vice-userid/...
 
-test: test-imageinfo test-common test-db test-expiration test-iplantgroups test-notifications test-operator test-operatorclient test-reconciler test-app-exposer test-vice-operator test-vice-operator-tool test-vice-export test-vice-import test-vice-launch test-vice-list test-vice-bundle test-vice-userid
+test: test-imageinfo test-common test-db test-expiration test-iplantgroups test-notifications test-operator test-operatorclient test-operatorapi test-operatorauth test-reconciler test-substrate-operator test-app-exposer test-vice-operator test-vice-operator-tool test-vice-export test-vice-import test-vice-launch test-vice-list test-vice-bundle test-vice-userid
 
 fmt-docs:
     swag fmt -g app.go -d cmd/app-exposer/,httphandlers/,common/,incluster/

@@ -1,0 +1,252 @@
+package substrateop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/cyverse-de/app-exposer/common"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
+	"github.com/cyverse-de/app-exposer/substrate-operator/naming"
+	"github.com/cyverse-de/app-exposer/substrate-operator/store"
+	"github.com/labstack/echo/v4"
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// deletePollInterval paces the wait for an actor to finish deleting before
+// its template can go.
+const deletePollInterval = 250 * time.Millisecond
+
+// HandleLaunch creates an analysis's atespace, template and actor, then
+// resumes the actor in the background. Every step tolerates AlreadyExists, so
+// a retried launch picks up where a failed one stopped.
+func (o *Operator) HandleLaunch(c echo.Context) error {
+	ctx := c.Request().Context()
+	var spec opapi.AnalysisSpec
+	if err := c.Bind(&spec); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+	if err := spec.Validate(); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+	if spec.SpecVersion != opapi.CurrentSpecVersion {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("spec version %d is not supported", spec.SpecVersion))
+	}
+	if f := spec.UnsupportedFeature(o.features()); f != "" {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "this operator does not support the "+f+" feature the analysis needs")
+	}
+	capacity, err := o.capacity(ctx)
+	if err != nil {
+		return ateError(err, "checking capacity")
+	}
+	if !capacity.HasCapacity() {
+		return echo.NewHTTPError(http.StatusConflict, "no capacity for another analysis")
+	}
+
+	rec, err := o.launchRecord(ctx, &spec)
+	if err != nil {
+		return err
+	}
+	image, err := o.pin(ctx, imageRef(&spec))
+	if err != nil {
+		log.Warnf("launch of analysis %s: %v", spec.AnalysisID, err)
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "the analysis image could not be resolved to a digest")
+	}
+	if err := ignoreExists(o.ate.CreateAtespace(ctx, &ateapi.CreateAtespaceRequest{
+		Atespace: &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: rec.Atespace}},
+	})); err != nil {
+		return ateError(err, "creating the user's atespace")
+	}
+	if err := ignoreExists(o.ate.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{
+		ActorTemplate: o.actorTemplate(&spec, rec, image),
+	})); err != nil {
+		return ateError(err, "creating the actor template")
+	}
+	// The record goes in before the actor, so a delete can always find what
+	// a partial launch left behind.
+	if err := o.store.Put(ctx, rec); err != nil {
+		log.Errorf("launch of analysis %s could not store its record; this usually means the operator lacks RBAC on ConfigMaps: %v", rec.AnalysisID, err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "storing the analysis record failed; see operator logs")
+	}
+	ref := actorRef(rec)
+	actor, err := o.ate.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: rec.Atespace, Name: rec.Template},
+	}})
+	if err := ignoreExists(actor, err); err != nil {
+		return ateError(err, "creating the actor")
+	}
+
+	o.resumeInBackground(rec)
+	if a, err := o.ate.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref}); err == nil {
+		actor = a
+	}
+	// The analysis exists now, so the launch reports success even if the
+	// describe failed: a 5xx would send the scheduler to another operator.
+	return c.JSON(http.StatusCreated, o.describe(rec, actor))
+}
+
+// launchRecord builds the record for a new analysis, keeping the creation
+// time and permissions of one a previous attempt stored.
+func (o *Operator) launchRecord(ctx context.Context, spec *opapi.AnalysisSpec) (*store.Record, error) {
+	owner := spec.Submitter
+	if !strings.HasSuffix(owner, o.cfg.UserSuffix) {
+		owner += o.cfg.UserSuffix
+	}
+	rec := &store.Record{
+		AnalysisID:   spec.AnalysisID,
+		ExternalID:   spec.ExternalID,
+		UserID:       spec.UserID,
+		Username:     spec.Submitter,
+		AppID:        spec.AppID,
+		AppName:      spec.AppName,
+		AnalysisName: spec.JobName,
+		Subdomain:    common.Subdomain(spec.UserID, string(spec.ExternalID)),
+		CreatedAt:    time.Now().UTC(),
+		Atespace:     naming.Atespace(spec.UserID),
+		Actor:        naming.Actor(string(spec.ExternalID)),
+		Template:     naming.Template(string(spec.ExternalID)),
+		AllowedUsers: []string{owner},
+		Resources:    o.grantedResources(spec.Resources),
+	}
+	if spec.Suspend != nil {
+		rec.IdleTimeoutSeconds = &spec.Suspend.IdleTimeoutSeconds
+	}
+
+	prev, err := o.store.Get(ctx, spec.AnalysisID)
+	var nf *store.NotFoundError
+	switch {
+	case errors.As(err, &nf):
+	case err != nil:
+		log.Errorf("launch of analysis %s could not read an earlier record; this usually means the k8s API is unavailable: %v", spec.AnalysisID, err)
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, "reading the analysis record failed; see operator logs")
+	default:
+		rec.CreatedAt, rec.AllowedUsers = prev.CreatedAt, prev.AllowedUsers
+	}
+	return rec, nil
+}
+
+// HandleDelete deletes the actor, then its template, then the record. A
+// failure leaves the record, so a retry knows what is left to delete.
+func (o *Operator) HandleDelete(c echo.Context) error {
+	ctx := c.Request().Context()
+	id := opapi.AnalysisID(c.Param(opapi.AnalysisIDParam))
+	rec, err := o.store.Get(ctx, id)
+	var nf *store.NotFoundError
+	if errors.As(err, &nf) {
+		return c.NoContent(http.StatusNoContent)
+	}
+	if err != nil {
+		log.Errorf("delete of analysis %s could not read its record; this usually means the k8s API is unavailable: %v", id, err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "reading the analysis record failed; see operator logs")
+	}
+
+	ref := actorRef(rec)
+	if err := ignoreNotFound(o.ate.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref})); err != nil {
+		return ateError(err, "deleting the actor")
+	}
+	if err := o.waitForActorGone(ctx, ref); err != nil {
+		return ateError(err, "waiting for the actor to be deleted")
+	}
+	if err := ignoreNotFound(o.ate.DeleteActorTemplate(ctx, &ateapi.DeleteActorTemplateRequest{
+		ActorTemplate: &ateapi.ObjectRef{Atespace: rec.Atespace, Name: rec.Template},
+	})); err != nil {
+		return ateError(err, "deleting the actor template")
+	}
+	if err := o.store.Delete(ctx, id); err != nil {
+		log.Errorf("analysis %s was deleted but its record was not; a retry will finish it: %v", id, err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "deleting the analysis record failed; see operator logs")
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
+// waitForActorGone polls until the actor has left DELETING, since its
+// template can't be deleted while the actor exists.
+func (o *Operator) waitForActorGone(ctx context.Context, ref *ateapi.ObjectRef) error {
+	for {
+		_, err := o.ate.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref})
+		if status.Code(err) == codes.NotFound {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(deletePollInterval):
+		}
+	}
+}
+
+// HandleSuspend checkpoints a running analysis. The suspend is asynchronous:
+// it returns once the snapshot is on the node, and uploads in the background.
+func (o *Operator) HandleSuspend(c echo.Context) error {
+	ctx := c.Request().Context()
+	rec, err := o.record(ctx, c)
+	if err != nil {
+		return err
+	}
+	if _, err := o.ate.SuspendActor(ctx, &ateapi.SuspendActorRequest{
+		Actor:   actorRef(rec),
+		Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS},
+	}); err != nil {
+		return ateError(err, "suspending")
+	}
+	return c.NoContent(http.StatusAccepted)
+}
+
+// HandleResume restores a suspended analysis in the background.
+func (o *Operator) HandleResume(c echo.Context) error {
+	ctx := c.Request().Context()
+	rec, err := o.record(ctx, c)
+	if err != nil {
+		return err
+	}
+	actor, err := o.ate.GetActor(ctx, &ateapi.GetActorRequest{Actor: actorRef(rec)})
+	if err != nil {
+		return ateError(err, "resuming")
+	}
+	switch actor.GetStatus().GetState() {
+	case ateapi.ActorState_ACTOR_STATE_CRASHED, ateapi.ActorState_ACTOR_STATE_DELETING:
+		state, _ := analysisState(actor)
+		return echo.NewHTTPError(http.StatusConflict, "the analysis can't be resumed from state "+string(state))
+	}
+	o.resumeInBackground(rec)
+	return c.NoContent(http.StatusAccepted)
+}
+
+// resumeInBackground resumes the actor without holding the request open: a
+// first boot includes pulling the image, which can take minutes.
+func (o *Operator) resumeInBackground(rec *store.Record) {
+	ref := actorRef(rec)
+	o.background("resuming analysis "+string(rec.AnalysisID), func(ctx context.Context) error {
+		_, err := o.ate.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: ref})
+		return err
+	})
+}
+
+func actorRef(r *store.Record) *ateapi.ObjectRef {
+	return &ateapi.ObjectRef{Atespace: r.Atespace, Name: r.Actor}
+}
+
+// ignoreExists drops an AlreadyExists error from a create call.
+func ignoreExists[T any](_ T, err error) error {
+	if status.Code(err) == codes.AlreadyExists {
+		return nil
+	}
+	return err
+}
+
+// ignoreNotFound drops a NotFound error from a delete call.
+func ignoreNotFound[T any](_ T, err error) error {
+	if status.Code(err) == codes.NotFound {
+		return nil
+	}
+	return err
+}

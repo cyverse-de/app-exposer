@@ -1,0 +1,144 @@
+// Package substrateop implements the v1 operator API (operatorapi/v1) on Agent
+// Substrate: each analysis runs as an actor built from its own template, in an
+// atespace per user.
+package substrateop
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/cyverse-de/app-exposer/common"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
+	"github.com/cyverse-de/app-exposer/substrate-operator/store"
+	"github.com/labstack/echo/v4"
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+var log = common.Log
+
+// Config is the operator's cluster-specific configuration.
+type Config struct {
+	ClusterName string
+	// UserSuffix completes a submitter's username for the allowed-users list,
+	// e.g. "@iplantcollaborative.org".
+	UserSuffix string
+	// FrontendBaseURL is the URL analysis subdomains hang off, e.g.
+	// "https://cyverse.run"; an analysis is served at https://<subdomain>.cyverse.run.
+	FrontendBaseURL string
+	// WorkerSelector picks the worker pools analyses run on.
+	WorkerSelector map[string]string
+	// DefaultResources apply when a spec doesn't ask; MaxResources clamp what
+	// it asks for, and should not exceed one worker's capacity.
+	DefaultResources opapi.GrantedResources
+	MaxResources     opapi.GrantedResources
+	// ResumeTimeout bounds a background resume, including the first boot's
+	// image pull.
+	ResumeTimeout time.Duration
+}
+
+// ImagePinner pins an image reference to a digest; images.Pin in production.
+type ImagePinner func(ctx context.Context, ref string) (string, error)
+
+// Operator serves the v1 API over a Substrate control client and a record
+// store.
+type Operator struct {
+	ate        ateapi.ControlClient
+	store      *store.ConfigMaps
+	pin        ImagePinner
+	cfg        Config
+	baseDomain string
+}
+
+// New returns an Operator.
+func New(ate ateapi.ControlClient, records *store.ConfigMaps, pin ImagePinner, cfg Config) (*Operator, error) {
+	u, err := url.Parse(cfg.FrontendBaseURL)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("frontend base URL %q must be an absolute URL", cfg.FrontendBaseURL)
+	}
+	if cfg.DefaultResources.CPUMillicores <= 0 || cfg.DefaultResources.MemoryBytes <= 0 {
+		return nil, fmt.Errorf("default CPU and memory must be positive")
+	}
+	if cfg.MaxResources.CPUMillicores < cfg.DefaultResources.CPUMillicores || cfg.MaxResources.MemoryBytes < cfg.DefaultResources.MemoryBytes {
+		return nil, fmt.Errorf("maximum resources must be at least the defaults")
+	}
+	return &Operator{ate: ate, store: records, pin: pin, cfg: cfg, baseDomain: u.Host}, nil
+}
+
+// features is what /v1/info advertises and launch enforces.
+func (o *Operator) features() opapi.Features {
+	return opapi.Features{
+		Suspend: true,
+		// File transfers arrive with the vice-transfers container; until then
+		// the scheduler keeps analyses with inputs off this operator.
+		FileTransfers: false,
+	}
+}
+
+// RegisterRoutes registers the v1 API on g, which carries the auth middleware.
+func (o *Operator) RegisterRoutes(g *echo.Group) {
+	g.GET(opapi.RouteInfo, o.HandleInfo)
+	g.GET(opapi.RouteCapacity, o.HandleCapacity)
+	g.POST(opapi.RouteAnalyses, o.HandleLaunch)
+	g.GET(opapi.RouteAnalyses, o.HandleList)
+
+	a := g.Group(opapi.RouteAnalysis)
+	a.GET("", o.HandleGet)
+	a.DELETE("", o.HandleDelete)
+	a.POST(opapi.RouteSuspend, o.HandleSuspend)
+	a.POST(opapi.RouteResume, o.HandleResume)
+	a.GET(opapi.RouteURLReady, o.HandleURLReady)
+	a.GET(opapi.RoutePermissions, o.HandleGetPermissions)
+	a.PUT(opapi.RoutePermissions, o.HandlePutPermissions)
+	a.GET(opapi.RouteInstances, o.HandleInstances)
+	a.GET(opapi.RouteLogs, o.HandleLogs)
+
+	// Implemented with the data path and the edge proxy.
+	for _, r := range []string{opapi.RouteSaveAndExit, opapi.RouteDownloadInputFiles, opapi.RouteSaveOutputFiles, opapi.RouteLogoutUser} {
+		a.POST(r, notImplemented)
+	}
+	a.GET(opapi.RouteSessions, notImplemented)
+}
+
+func notImplemented(echo.Context) error {
+	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented by substrate-operator yet")
+}
+
+// accessURL is where users reach the analysis with the given subdomain.
+func (o *Operator) accessURL(subdomain string) string {
+	return fmt.Sprintf("https://%s.%s", subdomain, o.baseDomain)
+}
+
+// ateError turns a Substrate error into an HTTP error. Codes that describe
+// the caller's request pass through; everything else is logged and becomes a
+// generic 500 so Substrate internals don't leak to clients.
+func ateError(err error, action string) error {
+	switch status.Code(err) {
+	case codes.NotFound:
+		return echo.NewHTTPError(http.StatusNotFound, "analysis not found")
+	case codes.AlreadyExists, codes.FailedPrecondition:
+		return echo.NewHTTPError(http.StatusConflict, "the analysis is not in a state that allows "+action)
+	case codes.ResourceExhausted:
+		return echo.NewHTTPError(http.StatusConflict, "no Substrate worker has room for the analysis")
+	case codes.InvalidArgument:
+		return echo.NewHTTPError(http.StatusBadRequest, status.Convert(err).Message())
+	}
+	log.Errorf("%s failed; Substrate returned %v, which usually means ateapi is unreachable or rejected the operator's credentials: %v",
+		action, status.Code(err), err)
+	return echo.NewHTTPError(http.StatusInternalServerError, action+" failed; see operator logs")
+}
+
+// background runs fn detached from the request, bounded by ResumeTimeout.
+func (o *Operator) background(what string, fn func(context.Context) error) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), o.cfg.ResumeTimeout)
+		defer cancel()
+		if err := fn(ctx); err != nil {
+			log.Errorf("%s failed: %v", what, err)
+		}
+	}()
+}

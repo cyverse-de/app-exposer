@@ -1,0 +1,430 @@
+# substrate-operator
+
+substrate-operator runs VICE analyses as [Agent Substrate](https://ate.dev)
+actors. It implements the [operator API v1](operator-api-v1.md), so
+app-exposer schedules onto it like any other operator. What it adds over
+vice-operator:
+- **Suspend and resume.** An idle analysis is checkpointed (memory and
+  working directory) and uses no compute until the user comes back.
+- **Stronger isolation.** Each analysis runs in its own gVisor sandbox or
+  microVM, not a container on a shared kernel.
+
+This document is the implementation plan. It starts with the results of the
+C0 spikes, which were run on the local single-node k0s Substrate v1.0.0
+cluster, because several of them changed the design.
+
+## C0 spike results
+
+| # | Question                                                                    | Result
+|---|-----------------------------------------------------------------------------|----------------------------------------------------------------------------------
+| 1 | Does a WebSocket survive more than 5 minutes through `atenet-router`?       | Yes. Kernel WebSockets stayed open 8 minutes over both listeners, active and idle
+| 2 | Resume time and snapshot size for a JupyterLab actor holding ~2.8 GiB       | See [Suspend and resume costs](#suspend-and-resume-costs)
+| 3 | How does a multi-GB `durable_dir` behave?                                   | No quota; copied in full into every snapshot. See below
+| 4 | Can a Go client outside the Substrate module drive the API with a SA token? | Yes. See [Talking to Substrate](#talking-to-substrate)
+| 5 | Can the operator reach actors through the router over mTLS?                 | Yes, with a projected `podCertificate` volume; cert-manager isn't needed
+| 6 | Terrain throughput for a 1 GB file with a locally signed DE JWT             | Deferred: no terrain or iRODS in the local cluster
+
+### Suspend and resume costs
+
+Measured on one node, with RustFS on the same host, a 4 GiB / 2-core
+JupyterLab actor on gVisor, and incompressible (random) data. Real
+workloads compress better, and a real object store is slower.
+
+| Scenario                                          | Suspend (sync) | Suspend (async) | Resume (local) | Resume (from S3) | Snapshot
+|---------------------------------------------------|----------------|-----------------|----------------|------------------|---------
+| Fresh JupyterLab                                  | 0.37 s         | 0.10 s          | 0.09 s         | 0.51 s           | ~110 KiB
+| 2.5 GiB in kernel memory                          | 3.9 s          | –               | 0.19 s         | –                | 2.5 GiB
+| 2.5 GiB in memory + 3 GiB file in the durable dir | 9.7 s          | 3.6 s           | 0.5–0.6 s      | 3.6 s            | 5.5 GiB
+
+- **First boot** (CreateActor, then ResumeActor until the wakeup probe passes)
+  takes about 1.5 s once the worker has the image.
+- **Snapshots are full, not incremental.** Suspending an unchanged 5.5 GiB
+  actor a second time took 8.6 s and uploaded 5.5 GiB again. A synchronous
+  suspend deletes the previous snapshot, so storage holds one snapshot per
+  actor. An async suspend keeps the previous one until the new one is durable.
+- **Local resumes dominate.** atelet keeps the latest snapshot on the node for
+  `--snapshot-detach-delay` (default 30 minutes), and resumes from it when it
+  can. After that, or on another node, the resume downloads from object
+  storage. The "from S3" column was measured by setting the detach delay to
+  20 s, which also needs `--snapshot-upload-delay` (default 5 minutes) no
+  larger than it, or atelet won't start.
+- **The durable dir has no quota.** `statvfs` reports 2⁶³ bytes. It is
+  disk-backed, not counted against the memory limit, and bounded only by the
+  node's disk. Every byte in it is re-uploaded on every suspend.
+
+### Other findings that change the design
+
+- **Exceeding the memory limit crashes the whole actor**
+  (`ACTOR_STATE_CRASHED`, "killed for exceeding its memory limit"). On
+  vice-operator the kernel OOM killer takes one process, typically a Jupyter
+  kernel, and the app survives. Here the analysis is gone until it is
+  reverted to its last snapshot (`RevertActor`) or deleted.
+- **Actors pack onto workers by resources.** A worker reports a CPU, memory
+  and actor-count capacity, and actors are placed against it; suspended
+  actors hold nothing. The counter demo sizes its workers to fit one actor,
+  but a worker in a pool that doesn't set a size reports the whole node, and
+  two such workers on one node each claim all of it. Production pools need
+  explicit worker sizes, or capacity is overcounted.
+- **Images must be pinned by digest.** CreateActorTemplate rejects a tag
+  ("changing the image invalidates snapshots"), so the operator resolves
+  `image:tag` to a digest at launch.
+- **Containers have no working-dir or run-as-UID setting.** The app's working
+  directory has to be applied by `vice-init`, and `spec.container.uid` can't
+  be honored; the image's `USER` applies.
+- **The router's HTTPS listener only reaches actor port 80.** Other ports need
+  the CONNECT-TLS listener (8444), whose route timeout covers the whole tunnel.
+  Most VICE images listen elsewhere (RStudio 8787, Jupyter 8888).
+- **Egress WebSockets are denied** by `atenet-egress`, along with every
+  non-HTTP protocol. Apps that open outbound WebSockets or SSH won't work.
+- **Every request through the router calls `ResumeActor`.** That's the
+  router's parking mechanism; it is cheap for running actors.
+- **Deleting a missing actor returns `NotFound`.** The operator maps it to the
+  contract's idempotent 204.
+- **Importing `go.ate.dev/substrate/api/ateapi/v1` is light** (gRPC and
+  protobuf only). But adding the module to app-exposer's `go.mod` raises every
+  `k8s.io/*` module from v0.34 to v0.37 through minimal version selection. See
+  [Module layout](#module-layout).
+
+## Architecture
+
+One binary, `substrate-operator`, running in its own namespace on the
+Substrate cluster with two listeners:
+
+1. **Control API** (`/v1/...`): the operator contract, behind `operatorauth`
+   bearer auth, exactly as vice-operator serves it.
+2. **Edge proxy** (`*.<base-domain>`): every analysis subdomain. It replaces
+   vice-proxy and the per-analysis HTTPRoute:
+   - Keycloak login and the allowed-users check, ported from `../vice-proxy`;
+   - the loading page, reusing `operator/loading.go`'s templates;
+   - an explicit `ResumeActor` for a suspended analysis while showing the
+     loading page, rather than holding the request in the router's park;
+   - proxying to the actor through `atenet-router`;
+   - recording activity per analysis, which drives idle suspend.
+
+   The edge proxy runs in the same process as the control API so the
+   activity map and the actor cache are shared without a second store. If it
+   needs to scale out later, activity moves to the database.
+
+Packages:
+
+Packages, all under `substrate-operator/` (paths relative to it):
+
+| Package              | Contents
+|----------------------|---------------------------------------------------------------------------
+| `.` (main)           | Flags, wiring, the listeners
+| `substrateop`        | The v1 handlers, over `ateapi.ControlClient` and the record store
+| `ate`                | Dialing ateapi with the ServiceAccount token and the servicedns CA
+| `atefake`            | An in-memory `ateapi.ControlClient` for tests
+| `naming`             | Atespace, template and actor names from analysis identity
+| `store`              | The per-analysis record, one ConfigMap each
+| `images`             | Pinning image tags to digests
+| `state`              | The actor poller, the analysis cache, the status publisher (phase 2)
+| `edge`               | The edge proxy, loading page, activity tracking, idle suspend (phase 3)
+| `broker`             | The data broker: actor JWT in, DE JWT out, forwarding to terrain (phase 4)
+| `cmd/vice-transfers` | The in-sandbox transfers container (phase 4)
+
+The handlers use the generated `ateapi.ControlClient` interface directly;
+`atefake` implements the RPCs the operator calls and panics on any other, so
+a new dependency shows up in tests. The conformance suite
+(`operatorapi/v1/conformance`) runs against `substrateop` over the fake, the
+same way vice-operator runs it over a fake clientset.
+
+From app-exposer the module imports only `operatorapi/v1`, its conformance
+suite, `operatorauth` and `common`, none of which depend on Kubernetes. The
+`operator` package does, so what substrate-operator needs from it (the status
+publisher, the loading-page templates) moves to a k8s-free package first.
+
+### Module layout
+
+Adding `go.ate.dev/substrate` to app-exposer's module upgrades
+`k8s.io/client-go` and friends from v0.34 to v0.37 for vice-operator and
+app-exposer as well. The options:
+
+| Option                                                       | Cost
+|--------------------------------------------------------------|---------------------------------------------------------------------------
+| Nested module `substrate-operator/go.mod` with `replace ../` | Two modules to keep in step; Justfile and Dockerfile need both
+| Accept the k8s v0.37 upgrade in the main module              | vice-operator and app-exposer move to client-go v0.37 as part of this work
+| Generate our own ateapi stubs from `ateapi.proto`            | A copy of a 3,000-line proto to keep in sync with every Substrate release
+
+**Decided (2026-12-02): the nested module**, `substrate-operator/go.mod`,
+module `github.com/cyverse-de/app-exposer/substrate-operator`, with
+`replace github.com/cyverse-de/app-exposer => ../`. It keeps Substrate's
+fast dependency cadence (v1.0.1 already followed v1.0.0) away from the
+services in production.
+- `go test ./...` at the repo root doesn't descend into it;
+  `just test-substrate-operator` and `just test-conformance` cover it.
+- A `replace` in the parent `go.mod` (such as `millicores`) doesn't apply to
+  the nested module; repeat it there if the module ever needs that package.
+- Editors need a `go.work` listing both modules to resolve imports; don't
+  commit one, since it would merge the two dependency graphs.
+
+## Talking to Substrate
+
+Spike 4 drove CreateAtespace, CreateActorTemplate, CreateActor, ResumeActor,
+SuspendActor (both modes), ListActors and DeleteActor from a separate module
+that imports only `go.ate.dev/substrate/api/ateapi/v1`.
+
+- **Authentication.** A projected ServiceAccount token with audience
+  `api.<ate-namespace>.svc`, sent as `authorization: Bearer`. The client
+  rereads the file on every call, since the kubelet rotates it.
+- **Server verification.** A projected `clusterTrustBundle` volume for signer
+  `servicedns.podcert.ate.dev/identity` (label
+  `podcert.ate.dev/canarying=live`), with `ServerName` set to
+  `api.<ate-namespace>.svc`. The dial target is
+  `dns:///api.<ate-namespace>.svc:443` with round-robin balancing; the Service
+  is headless.
+- **Authorization.** The operator creates one atespace per user, which needs
+  **global owner**. Grant it in the global access policy, not as a bootstrap
+  owner, so it can be revoked through the API:
+
+  ```yaml
+  metadata:
+    name: default
+  bindings:
+  - role: owner
+    members:
+    - user:system:serviceaccount:<operator-namespace>:substrate-operator
+  ```
+
+None of this needs client-go. `internal/ateclient` can't be imported, but
+the parts the operator needs are about 60 lines.
+
+## Reaching analyses
+
+The edge proxy reaches actors through `atenet-router`, as spike 5 showed:
+
+- The operator pod mounts a projected `podCertificate` volume from signer
+  `podidentity.podcert.ate.dev/identity`, which gives it the SPIFFE ID
+  `spiffe://cluster.local/ns/<operator-namespace>/sa/substrate-operator`.
+  The kubelet rotates it; the proxy rereads it on each handshake.
+- That SPIFFE ID is added to the router's `ingressAllowedSPIFFEIDs`. A pod
+  whose ID isn't listed fails the TLS handshake.
+- The router's serving CA comes from the same `servicedns` trust bundle as
+  the API's.
+
+**Ports.** The app's port is reached over the CONNECT-TLS listener (8444),
+naming `<actor>:<port>` and sending `ate-target-actor: <atespace>/<actor>`.
+The HTTPS listener would need the app on port 80, which would mean a
+forwarder inside every sandbox.
+
+Spike 1 held Jupyter kernel WebSockets open for 8 minutes through both
+listeners: one sending a message every 30 seconds, one sending nothing.
+None was cut, despite the router's 5-minute route timeout and the comment in
+its source that the timeout covers a CONNECT tunnel's lifetime. The idle
+sockets may still have carried WebSocket pings from the Jupyter server, so a
+truly silent connection wasn't tested. Re-run this against the production
+router configuration, and with RStudio, before relying on it.
+
+The transfers container is reached the same way, on its own port.
+
+## Analysis mapping
+
+| v1 concept         | Substrate object
+|--------------------|------------------------------------------------------------------------------------------------------
+| User               | Atespace `u-<first 20 hex of sha256(userID)>`; created on first launch, never deleted by the operator
+| Analysis           | Actor named `a-<externalID>` in the user's atespace
+| `AnalysisSpec`     | ActorTemplate `t-<externalID>`, one per analysis, golden snapshot disabled
+| `spec.container`   | The `app` container; `image:tag` pinned to a digest at launch (`images.Pin`)
+| Working directory  | A `durable_dir` volume mounted at the image's working dir
+| Inputs and outputs | The `transfers` container (see [Data path](#data-path))
+| `spec.resources`   | `resources.limits`, clamped to the worker pool's per-worker size
+| `spec.gpu`         | Rejected with 422 (`features.gpu` is false)
+
+Templates are immutable and take no per-actor parameters, so each analysis
+gets its own. The golden snapshot is disabled because it would boot every
+template once at creation, holding a worker, for no gain: each template has
+exactly one actor.
+
+Substrate has no init containers. The `app` container's command is wrapped
+by `vice-init`, mounted from an `image` volume, which waits for the
+transfers container to report that inputs are staged and then execs the
+original entrypoint.
+
+Substrate resources carry no labels. The operator keeps one ConfigMap per
+analysis in its own namespace, named for the external ID and labeled like
+vice-operator's resources. It holds the analysis's identity (analysis ID,
+external ID, user, app), its allowed users, and the spec's idle timeout. It
+survives operator restarts, and it is how the poller maps an actor back to
+an analysis.
+
+### State mapping
+
+| ActorState            | AnalysisState                                       | Notes
+|-----------------------|-----------------------------------------------------|------------------------
+| `SUSPENDED`, no boots | `pending`                                           | Created, never resumed
+| `RESUMING`            | `starting` on first boot, otherwise `resuming`      |
+| `RUNNING`             | `running`; `ready` from the wakeup probe            |
+| `SUSPENDING`          | `suspending`                                        |
+| `SUSPENDED`           | `suspended`; `suspendedAt` from the newest snapshot |
+| `CRASHED`             | `failed`; `stateMessage` from `status.crash`        | See [Crashes](#crashes)
+| `DELETING`            | `stopping`                                          |
+| `REVERTING`           | `resuming`                                          |
+
+### Crashes
+
+A crash is usually the memory limit. vice-operator users see a dead kernel
+and restart it; here the whole analysis stops. The operator:
+1. reports `failed`, so the DE job ends with a clear message;
+2. keeps the actor for a grace period, so an admin can revert it to its last
+   snapshot.
+
+Automatic revert-and-resume could loop on a workload that always exceeds its
+limit, so it isn't in the first version. Raising the actor's limit above
+the kernel's working set doesn't help either, because the limit is the
+worker's size.
+
+## Lifecycle
+
+| v1 route                                             | Substrate calls
+|------------------------------------------------------|----------------------------------------------------------------------------------------------------
+| `POST /analyses`                                     | CreateAtespace (if new) → CreateActorTemplate → CreateActor → CreateActorEgressPolicy → ResumeActor
+| `GET /analyses`, `GET /analyses/{id}`                | The analysis cache (below); never a live fan-out
+| `DELETE /analyses/{id}`                              | DeleteActor, then DeleteActorTemplate; `NotFound` is success
+| `POST …/suspend`                                     | SuspendActor, async
+| `POST …/resume`                                      | ResumeActor
+| `POST …/save-and-exit`                               | ResumeActor if suspended → transfers `/upload` → delete
+| `POST …/download-input-files`, `…/save-output-files` | ResumeActor if suspended → transfers
+| `GET …/url-ready`                                    | The cache's `ready`
+| `GET …/logs`                                         | Worker pod logs for the actor, while it is running
+| `GET …/instances`                                    | One instance: the actor
+| `GET`/`PUT …/permissions`                            | The analysis ConfigMap's allowed users, read by the edge proxy
+
+Launch is idempotent. A retry after a partial failure finds the existing
+template or actor (`AlreadyExists`) and carries on.
+
+**Drain.** On shutdown, or when the operator is marked draining, idle
+analyses are suspended synchronously, so the snapshots are durable before
+nodes go away.
+
+## State and status
+
+Substrate has no watch API. A single leader-elected poller (a Kubernetes
+Lease) calls `ListActors` per managed atespace every few seconds and rebuilds
+the analysis cache. The listing and describe routes read the cache, so
+app-exposer's reconciler never causes ateapi fan-out.
+
+On each transition the poller publishes to job-status-listener through
+`operator.StatusPublisher`, as vice-operator does:
+- Running on the first `RUNNING`;
+- Completed when an analysis is deleted after save-and-exit;
+- Failed on `CRASHED`.
+
+Suspension publishes nothing; the DE status stays Running.
+
+## Capacity
+
+A running actor holds its resource limits on a worker; a suspended one holds
+nothing.
+
+Capacity sums the `capacity` and `allocated` resources of the workers that
+match `--worker-selector`:
+- `maxAnalyses` and `availableSlots` count default-sized analyses
+  (`--default-cpu-millicores`, `--default-memory-bytes`) in the total and
+  the free resources;
+- `runningAnalyses` counts the operator's actors in `RESUMING`, `RUNNING`
+  and `SUSPENDING`;
+- a launch is refused with 409 when no default-sized analysis fits.
+
+A resume that finds no room fails with `ResourceExhausted` ("no worker has
+room for the actor"). The edge proxy keeps the loading page up and retries
+rather than failing the analysis.
+
+Grants are clamped to `--max-cpu-millicores` and `--max-memory-bytes`, which
+must not exceed one worker's size, or a large analysis could never be placed.
+
+## Idle suspend
+
+The edge proxy updates an analysis's last-activity time on every request and
+every WebSocket frame in either direction. A ticker suspends analyses idle
+for longer than `spec.suspend.idleTimeoutSeconds`, or the operator default
+when it is unset. The suspend is async; the snapshot uploads in the
+background.
+
+An open browser tab generates traffic by itself. JupyterLab, for example,
+polls `/api/kernels`, `/api/sessions` and `/api/terminals`, so "any request"
+would keep a forgotten tab's analysis running forever. Which requests count
+as user activity is app-specific, so it lives in configuration: per app, a
+list of request paths (and WebSocket message types) to ignore. Apps without
+an entry fall back to "any request or frame", which is safe but never
+suspends while a tab is open. The JupyterLab and RStudio entries have to be
+worked out by watching real sessions; none of this was measured in C0.
+
+## Data path
+
+No credential for the Data Store enters the sandbox.
+
+- The `transfers` container is a new, small Go program (`vice-transfers`). It
+  speaks porklock's sidecar protocol (`POST /download`, `POST /upload`, and
+  status by UUID), so `operator/transfers.go`'s client logic is reused.
+- It reads and writes through the operator's **data broker** over HTTPS. The
+  actor's egress policy has one `https` rule for the broker that injects an
+  **actor JWT** (`actor_jwt`, audience = the broker).
+- The broker verifies the actor JWT, maps actor → analysis → user, and
+  allows only that analysis's inputs and its output folder. It forwards to
+  terrain's `/secured/fileio/{download,upload,overwrite}` and
+  `/secured/filesystem/paged-directory` with a short-lived DE JWT for the
+  user (`X-Iplant-De-Jwt`), signed with the operator's own key. Terrain
+  accepts it once the public key is in its `accepted_keys` directory.
+- Other egress follows VICE's open policy within Substrate's limits:
+  `http "*"` on 80 and `tls_passthrough "*"` on 443. SSH, git over SSH and
+  database protocols aren't available, nor are outbound WebSockets.
+
+Spike 6 (throughput through terrain) is still open. It needs terrain, iRODS
+and a signing key that terrain accepts, which the local cluster lacks. Run it
+on QA before committing to the broker. If terrain can't sustain multi-GB
+transfers, the fallback is the broker talking to data-info and iRODS
+directly, which the transfers protocol hides from the sandbox either way.
+
+## Storage
+
+Every suspend uploads the actor's memory and its whole durable dir, so:
+- the durable dir needs a limit. Substrate has none, so the operator enforces
+  `spec.resources.minDiskBytes` (or a default) by checking usage through the
+  transfers container before each suspend. Over the limit, it skips the idle
+  suspend and tells the user through the loading page;
+- object storage holds about `memory + durable dir` per suspended analysis.
+  At the 7-day suspend retention (`-suspend-retention`) that sizes the
+  bucket. Lifecycle rules can't help, because Substrate deletes old
+  snapshots itself;
+- node disk holds local snapshot copies for `--snapshot-detach-delay`. Size
+  `/var/lib/ate` for it, or give snapshot I/O its own disk
+  (`docs/guides/node-storage.md`).
+
+## Implementation phases
+
+1. **Skeleton and core lifecycle — done (2026-12-02).** The nested module;
+   `ate`, `atefake`, `naming`, `store`, `images`; `/v1/info`, capacity,
+   launch, list, get, delete, suspend, resume, url-ready, permissions and
+   instances. Conformance passes over the fake, and a JupyterLab launch,
+   suspend, resume and delete worked against the local k0s Substrate. Logs,
+   sessions, logout and the file-transfer routes answer 501. List and get
+   still call ateapi per request.
+2. **State.** The leader-elected poller and analysis cache behind list and
+   get, status publishing to job-status-listener (after moving
+   `StatusPublisher` out of `operator`), re-driving a resume lost to an
+   operator restart, and worker logs.
+3. **Edge proxy.** Router dialing, Keycloak login and allowed users, the
+   loading page, explicit resume, activity tracking and idle suspend.
+4. **Data path.** `vice-transfers`, `vice-init`, the broker, terrain JWT
+   signing, egress policies. Spike 6 on QA first.
+5. **Deployment.** Manifests in the deployments repo; registration with
+   `vice-operator-tool add`, last in priority or draining until it should
+   take general traffic.
+6. **End to end** on the local k0s cluster: JupyterLab launch → idle suspend
+   → browser resume → save-and-exit.
+
+## Open questions
+
+- Telling users their analysis was suspended at its time limit. Today they
+  get the day and hour warnings before the limit and the termination notice
+  once retention runs out, but nothing at the suspend itself. A notice needs a
+  new sent-status column in de-database's notification statuses, a new
+  `WarningKind` in app-exposer, and a notification-agent template.
+- The idle-suspend default, and whether apps can opt out.
+- Whether a `CRASHED` analysis should offer the user a "restore to last
+  suspend" button rather than failing.
+- Worker pool shapes for production, and how many of each.
+- Multi-node behavior: remote resume times on real object storage, and
+  whether resumes should prefer the node holding the local snapshot.
+- Upgrading Substrate: the operator pins `go.ate.dev/substrate`, and the API
+  is versioned (`ateapi/v1`), but releases are frequent.
