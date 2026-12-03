@@ -46,6 +46,9 @@ type Config struct {
 	// PendingResumeAfter is how long an analysis may wait for its first
 	// resume before the leader starts it again.
 	PendingResumeAfter time.Duration
+	// DefaultIdleTimeout suspends analyses whose spec sets no idle timeout;
+	// 0 leaves them running.
+	DefaultIdleTimeout time.Duration
 }
 
 // ImagePinner pins an image reference to a digest; images.Pin in production.
@@ -56,10 +59,11 @@ type Deps struct {
 	ATE     ateapi.ControlClient
 	Records *store.ConfigMaps
 	// Kube reads worker pod logs.
-	Kube   kubernetes.Interface
-	Pin    ImagePinner
-	Cache  *state.Cache
-	Leader *state.Leader
+	Kube     kubernetes.Interface
+	Pin      ImagePinner
+	Cache    *state.Cache
+	Leader   *state.Leader
+	Activity *state.Activity
 }
 
 // Operator serves the v1 API over a Substrate control client and a record
@@ -71,12 +75,15 @@ type Operator struct {
 	pin        ImagePinner
 	cache      *state.Cache
 	leader     *state.Leader
+	activity   *state.Activity
 	cfg        Config
 	baseDomain string
 
 	// resuming holds the analyses with a background resume in flight, so a
 	// repeated request doesn't start a second one.
 	resuming sync.Map
+	// suspending does the same for idle suspends.
+	suspending sync.Map
 	// redrivenAt is when the leader last restarted each pending analysis.
 	// Only the poller's goroutine touches it.
 	redrivenAt map[opapi.AnalysisID]time.Time
@@ -84,7 +91,7 @@ type Operator struct {
 
 // New returns an Operator.
 func New(d Deps, cfg Config) (*Operator, error) {
-	if d.ATE == nil || d.Records == nil || d.Kube == nil || d.Pin == nil || d.Cache == nil || d.Leader == nil {
+	if d.ATE == nil || d.Records == nil || d.Kube == nil || d.Pin == nil || d.Cache == nil || d.Leader == nil || d.Activity == nil {
 		return nil, errors.New("every operator dependency is required")
 	}
 	u, err := url.Parse(cfg.FrontendBaseURL)
@@ -100,6 +107,9 @@ func New(d Deps, cfg Config) (*Operator, error) {
 	if cfg.ResumeTimeout <= 0 || cfg.PendingResumeAfter <= 0 {
 		return nil, fmt.Errorf("resume timeout and pending-resume delay must be positive")
 	}
+	if cfg.DefaultIdleTimeout < 0 {
+		return nil, fmt.Errorf("the default idle timeout can't be negative")
+	}
 	return &Operator{
 		ate:        d.ATE,
 		store:      d.Records,
@@ -107,6 +117,7 @@ func New(d Deps, cfg Config) (*Operator, error) {
 		pin:        d.Pin,
 		cache:      d.Cache,
 		leader:     d.Leader,
+		activity:   d.Activity,
 		cfg:        cfg,
 		baseDomain: u.Host,
 		redrivenAt: map[opapi.AnalysisID]time.Time{},

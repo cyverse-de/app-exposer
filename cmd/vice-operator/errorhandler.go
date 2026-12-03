@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/cyverse-de/app-exposer/operator"
+	"github.com/cyverse-de/app-exposer/vicepages"
 	"github.com/labstack/echo/v4"
 )
 
@@ -47,7 +47,7 @@ func htmlErrorHandler(fallback echo.HTTPErrorHandler) echo.HTTPErrorHandler {
 			return
 		}
 		code, msg := errorCodeMessage(err)
-		html, rerr := operator.ErrorPageHTML(code, msg)
+		html, rerr := vicepages.ErrorPageHTML(code, msg)
 		if rerr != nil {
 			log.Errorf("rendering error page: %v", rerr)
 			fallback(err, c)

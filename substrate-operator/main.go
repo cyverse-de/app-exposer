@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/sirupsen/logrus"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"golang.org/x/sync/errgroup"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -60,6 +62,8 @@ func run() error {
 		pollInterval     time.Duration
 		listenerURL      string
 		lease            jobstatus.LeaseConfig
+		flushInterval    time.Duration
+		edgeFlags        edgeFlags
 	)
 	flag.IntVar(&port, "port", 60001, "Listen port for the operator API")
 	flag.StringVar(&logLevel, "log-level", "info", "Log level")
@@ -80,6 +84,8 @@ func run() error {
 	flag.DurationVar(&cfg.ResumeTimeout, "resume-timeout", 15*time.Minute, "Bound on a background resume, including a first boot's image pull")
 	flag.DurationVar(&cfg.PendingResumeAfter, "pending-resume-after", 2*time.Minute, "How long an analysis may wait for its first resume before the leader starts it again")
 	flag.DurationVar(&pollInterval, "poll-interval", 5*time.Second, "How often to refresh analysis state from Substrate")
+	flag.DurationVar(&cfg.DefaultIdleTimeout, "default-idle-timeout", 0, "Suspend analyses whose spec sets no idle timeout after this long without user traffic; 0 never does")
+	flag.DurationVar(&flushInterval, "activity-flush-interval", state.DefaultActivityFlushInterval, "How often each replica shares its analysis traffic with the leader through the analysis records")
 	flag.StringVar(&listenerURL, "status-listener-url", "", "Base URL of job-status-listener; empty disables status publishing, leaving app-exposer's reconciler as the only status source")
 	flag.StringVar(&lease.Namespace, "status-lease-namespace", "", "Namespace for the leader-election Lease (defaults to --namespace)")
 	flag.StringVar(&lease.Name, "status-lease-name", "substrate-operator-leader", "Name of the Lease that elects the replica that publishes status and restarts lost resumes")
@@ -88,6 +94,7 @@ func run() error {
 	flag.StringVar(&clientID, "api-auth-client-id", "", "Expected client ID (azp claim) for API auth")
 	flag.StringVar(&adminRole, "admin-role", "vice-operator", "Realm role that grants API access")
 	flag.StringVar(&adminEntitlement, "admin-entitlements", "", "Comma-separated entitlement values that grant API access")
+	edgeFlags.register()
 	flag.Parse()
 
 	level, err := logrus.ParseLevel(logLevel)
@@ -114,8 +121,12 @@ func run() error {
 
 	control := ateapi.NewControlClient(conn)
 	records := store.NewConfigMaps(k8s, namespace)
-	cache, leader := state.NewCache(), &state.Leader{}
-	op, err := substrateop.New(substrateop.Deps{ATE: control, Records: records, Kube: k8s, Pin: images.Pin, Cache: cache, Leader: leader}, cfg)
+	cache, leader, activity := state.NewCache(), &state.Leader{}, state.NewActivity(records, flushInterval)
+	op, err := substrateop.New(substrateop.Deps{ATE: control, Records: records, Kube: k8s, Pin: images.Pin, Cache: cache, Leader: leader, Activity: activity}, cfg)
+	if err != nil {
+		return err
+	}
+	frontend, err := url.Parse(cfg.FrontendBaseURL)
 	if err != nil {
 		return err
 	}
@@ -127,7 +138,7 @@ func run() error {
 		lease.Namespace = namespace
 	}
 	lease.Clientset = k8s
-	observers := []state.Observer{op.RedrivePending}
+	observers := []state.Observer{activity.Observe, op.SuspendIdle, op.RedrivePending}
 	if listenerURL != "" {
 		// The Host field tells the status pipeline which operator sent an update.
 		host := cfg.ClusterName
@@ -179,16 +190,38 @@ func run() error {
 	}
 	op.RegisterRoutes(api)
 
+	edgeServer, err := newEdge(ctx, &edgeFlags, edgeDeps{
+		cache: cache, activity: activity, resume: op.ResumeInBackground,
+		baseDomain: frontend.Host, ateCAFile: ateCfg.CAFile, apiIssuer: issuerURL,
+	})
+	if err != nil {
+		return err
+	}
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return serve(gctx, "API", e, port) })
+	if edgeServer != nil {
+		g.Go(func() error { return serve(gctx, "edge", edgeServer, edgeFlags.port) })
+	}
+	return g.Wait()
+}
+
+// serve runs e on port until ctx is done, then gives in-flight requests
+// shutdownTimeout to finish.
+func serve(ctx context.Context, name string, e *echo.Echo, port int) error {
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := e.Shutdown(shutdownCtx); err != nil {
-			log.Errorf("shutting down the API listener: %v", err)
+			log.Errorf("shutting down the %s listener: %v", name, err)
 		}
 	}()
+	// Long-lived connections such as WebSockets rule out read and write
+	// timeouts, but a client still has to send its headers promptly.
+	e.Server.ReadHeaderTimeout = 30 * time.Second
 	if err := e.Start(fmt.Sprintf(":%d", port)); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+		return fmt.Errorf("%s listener: %w", name, err)
 	}
 	return nil
 }

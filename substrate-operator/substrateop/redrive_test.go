@@ -40,6 +40,15 @@ func pendingAnalysis(t *testing.T, op *testOperator, ate *atefake.Control, id st
 	return rec
 }
 
+// lead makes op the leader until the test ends.
+func lead(t *testing.T, op *testOperator) {
+	t.Helper()
+	go op.leader.Lead(t.Context())
+	for leading, _ := op.leader.Leading(); !leading; leading, _ = op.leader.Leading() {
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestRedrivePending(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -59,12 +68,7 @@ func TestRedrivePending(t *testing.T) {
 				op.cfg.PendingResumeAfter = time.Nanosecond
 			}
 			if tt.leading {
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				go op.leader.Lead(ctx)
-				for leading, _ := op.leader.Leading(); !leading; leading, _ = op.leader.Leading() {
-					time.Sleep(time.Millisecond)
-				}
+				lead(t, op)
 			}
 			rec := pendingAnalysis(t, op, ate, "redrive-1")
 			time.Sleep(time.Millisecond)

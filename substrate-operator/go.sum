@@ -4,6 +4,8 @@ github.com/coreos/go-oidc/v3 v3.21.0 h1:wZo4Q9Pum8dYEj0eMUPrqR+kvuGkeUplbLpNCkBq
 github.com/coreos/go-oidc/v3 v3.21.0/go.mod h1:DYCf24+ncYi+XkIH97GY1+dqoRlbaSI26KVTCI9SrY4=
 github.com/cyverse-de/configurate v0.4.0 h1:HkU2x/Dlpw0iHAEZCKoY2UkJ97n620c4FcKWWIdfPec=
 github.com/cyverse-de/configurate v0.4.0/go.mod h1:4mMuW6/vrlZNNJht4KtvF9y1uY3xKFI9cgkqPF5Bei8=
+github.com/cyverse-de/go-mod/viceauth v1.0.1 h1:bxTHrL4JIhMk9qeZJ638Y1H5rZjN6vBneCJ3ZUxKFxc=
+github.com/cyverse-de/go-mod/viceauth v1.0.1/go.mod h1:YX+/te2Vdl/bdE6j5x3yMI4ii+hpH4ogt8F/zlPyi1I=
 github.com/cyverse-de/messaging/v12 v12.0.3 h1:uhJUchQwSRSq9ESYSPCIxnPRH8kzWhS9hAtHeMemT0o=
 github.com/cyverse-de/messaging/v12 v12.0.3/go.mod h1:hFDhkAfaIBqyOGkvVDKr6EmvhAMF63vzX4TVHyeCH9E=
 github.com/cyverse-de/model/v10 v10.0.4 h1:RuzetNmlH+uvJLRyUNIetUm7sijPbE2qMDpsNp4xTEw=

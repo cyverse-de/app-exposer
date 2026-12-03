@@ -75,17 +75,17 @@ func generateCookieSecret() ([]byte, error) {
 	return key, nil
 }
 
-// signToken produces a signed cookie value: base64url(token).base64url(hmac).
-func signToken(token string, key []byte) string {
-	payload := base64.RawURLEncoding.EncodeToString([]byte(token))
+// SignCookie returns value signed with key, as base64url(value).base64url(hmac).
+func SignCookie(value string, key []byte) string {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(value))
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(payload))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return payload + "." + sig
 }
 
-// verifyAndExtractToken validates the HMAC signature and returns the raw token.
-func verifyAndExtractToken(cookie string, key []byte) (string, error) {
+// VerifyCookie checks a SignCookie value's signature and returns the value.
+func VerifyCookie(cookie string, key []byte) (string, error) {
 	parts := strings.SplitN(cookie, ".", 2)
 	if len(parts) != 2 {
 		return "", errors.New("malformed session cookie")
@@ -121,7 +121,7 @@ func SessionMiddleware(verifier *oidc.IDTokenVerifier, cfg *SwaggerAuthConfig) e
 				return c.Redirect(http.StatusFound, "/docs/login")
 			}
 
-			rawToken, err := verifyAndExtractToken(cookie.Value, cfg.CookieSecret)
+			rawToken, err := VerifyCookie(cookie.Value, cfg.CookieSecret)
 			if err != nil {
 				log.Debugf("invalid session cookie: %v", err)
 				return c.Redirect(http.StatusFound, "/docs/login")
@@ -237,7 +237,7 @@ func HandleCallback(cfg *SwaggerAuthConfig, verifier *oidc.IDTokenVerifier) echo
 		maxAge := max(int(time.Until(idToken.Expiry).Seconds()), 0)
 
 		// Set the signed session cookie.
-		signed := signToken(tok.AccessToken, cfg.CookieSecret)
+		signed := SignCookie(tok.AccessToken, cfg.CookieSecret)
 		c.SetCookie(&http.Cookie{
 			Name:     sessionCookieName,
 			Value:    signed,
@@ -284,5 +284,5 @@ func extractTokenFromCookie(c echo.Context, key []byte) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("no session cookie: %w", err)
 	}
-	return verifyAndExtractToken(cookie.Value, key)
+	return VerifyCookie(cookie.Value, key)
 }

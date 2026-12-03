@@ -183,9 +183,10 @@ func TestCapacity(t *testing.T) {
 
 func TestUnsyncedReads(t *testing.T) {
 	kube := fake.NewClientset()
+	records := store.NewConfigMaps(kube, "substrate")
 	op, err := New(Deps{
-		ATE: atefake.New(testWorker()), Records: store.NewConfigMaps(kube, "substrate"), Kube: kube,
-		Pin: fakePin, Cache: state.NewCache(), Leader: &state.Leader{},
+		ATE: atefake.New(testWorker()), Records: records, Kube: kube,
+		Pin: fakePin, Cache: state.NewCache(), Leader: &state.Leader{}, Activity: state.NewActivity(records, time.Hour),
 	}, Config{
 		FrontendBaseURL:    "https://cyverse.run",
 		WorkerSelector:     workerLabels,

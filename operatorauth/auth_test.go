@@ -84,8 +84,8 @@ func TestSignAndVerifyToken(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			signed := signToken(tt.token, key)
-			got, err := verifyAndExtractToken(signed, tt.cookieKey)
+			signed := SignCookie(tt.token, key)
+			got, err := VerifyCookie(signed, tt.cookieKey)
 			if tt.wantErr {
 				assert.Error(t, err)
 			} else {
@@ -108,7 +108,7 @@ func TestVerifyAndExtractTokenMalformed(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := verifyAndExtractToken(tt.cookie, key)
+			_, err := VerifyCookie(tt.cookie, key)
 			assert.Error(t, err)
 		})
 	}

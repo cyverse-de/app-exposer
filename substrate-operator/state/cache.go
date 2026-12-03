@@ -108,6 +108,18 @@ func (c *Cache) Count(match func(Entry) bool) int {
 	return n
 }
 
+// Find returns an analysis that matches, if any does.
+func (c *Cache) Find(match func(Entry) bool) (Entry, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, e := range c.entries {
+		if match(e) {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}
+
 // Remove records that this replica deleted an analysis.
 func (c *Cache) Remove(id opapi.AnalysisID) {
 	c.mu.Lock()

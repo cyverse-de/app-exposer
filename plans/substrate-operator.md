@@ -95,15 +95,15 @@ Substrate cluster with two listeners:
 2. **Edge proxy** (`*.<base-domain>`): every analysis subdomain. It replaces
    vice-proxy and the per-analysis HTTPRoute:
    - Keycloak login and the allowed-users check, ported from `../vice-proxy`;
-   - the loading page, reusing `operator/loading.go`'s templates;
+   - the loading page, from the shared `vicepages` package;
    - an explicit `ResumeActor` for a suspended analysis while showing the
      loading page, rather than holding the request in the router's park;
    - proxying to the actor through `atenet-router`;
    - recording activity per analysis, which drives idle suspend.
 
-   The edge proxy runs in the same process as the control API so the
-   activity map and the actor cache are shared without a second store. If it
-   needs to scale out later, activity moves to the database.
+   The edge proxy runs in the same process as the control API and reads the
+   same cache. Any replica can serve any analysis; each shares the traffic it
+   sees through the analysis records (see Idle suspend).
 
 Packages:
 
@@ -131,8 +131,9 @@ same way vice-operator runs it over a fake clientset.
 
 From app-exposer the module imports only `operatorapi/v1`, its conformance
 suite, `operatorauth` and `common`, none of which depend on Kubernetes. The
-`operator` package does, so what substrate-operator needs from it (the status
-publisher, the loading-page templates) moves to a k8s-free package first.
+`operator` package does, so what substrate-operator needs from it moved to
+k8s-free packages: the status publisher to `jobstatus`, the page templates to
+`vicepages`, and the OAuth callback relay to `operatorauth`.
 
 ### Module layout
 
@@ -382,13 +383,65 @@ rather than failing the analysis.
 Grants are clamped to `--max-cpu-millicores` and `--max-memory-bytes`, which
 must not exceed one worker's size, or a large analysis could never be placed.
 
+## The edge proxy
+
+The edge listens on `--edge-port` behind a wildcard `*.<base-domain>` route
+(TLS ends at the Gateway) and finds the analysis by subdomain in the cache.
+
+- **Login.** The same flow as vice-proxy: the OAuth state is signed with the
+  `viceauth` codec and carries the analysis URL; Keycloak redirects to the one
+  registered callback (`--edge-callback-url`, path `/auth/callback`), which
+  the edge itself serves with vice-operator's relay; the relay sends the
+  browser back to the analysis host, which redeems the code. The session is a
+  signed, host-only cookie (`--edge-session-ttl`), so every replica needs the
+  same `EDGE_COOKIE_SECRET`. The client secret and the state and cookie keys
+  come from env vars, with flag fallbacks. The edge strips its cookies before
+  proxying, so code in the analysis never sees a visitor's session.
+- **Access.** The record's allowed users, or an admin entitlement
+  (`--edge-admin-entitlements`), checked on every request, so a permissions
+  change applies at once without a logout.
+- **Not running.** A page load (`Sec-Fetch-Mode: navigate`, or a GET
+  accepting HTML from older browsers) gets the loading page; its polls of
+  `/loading/status` are answered by the edge. Anything else gets 503 with
+  `Retry-After`. A suspended analysis is resumed only by a page load or the
+  loading page's poll, never by a script on an already open tab, so a
+  forgotten tab can't undo an idle suspend. A resume that fails, for example
+  with no room on a worker, is retried by the next poll.
+- **Running.** Proxied through `atenet-router`'s CONNECT-TLS listener with the
+  pod's podidentity certificate, keeping the browser's `Host`. Connections are
+  pooled per actor.
+
+Sessions and logout (`GET …/sessions`, `POST …/logout-user`) still answer
+501: sessions live in cookies, so there is no session list to show or revoke.
+Removing a user from the allowed users cuts them off instead.
+
+Measured on the local k0s cluster (2026-12-03), with a cached JupyterLab
+image: the first page load during boot got the loading page and a script's
+fetch got 503; the app was proxied about 3 seconds after launch; idle suspend
+fired 79 seconds after the last request with a 75-second timeout; a script's
+fetch left it suspended; a page load resumed it, and the app answered again
+1.0 seconds later, the same Jupyter process restored from its snapshot; a
+kernel WebSocket round trip worked through the edge. Only Running and, on
+delete, Completed were published.
+
 ## Idle suspend
 
-The edge proxy updates an analysis's last-activity time on every request and
-every WebSocket frame in either direction. A ticker suspends analyses idle
-for longer than `spec.suspend.idleTimeoutSeconds`, or the operator default
-when it is unset. The suspend is async; the snapshot uploads in the
-background.
+The edge proxy records traffic for every proxied request and every read or
+write on an upgraded connection such as a WebSocket. Each replica writes its
+latest traffic to the record's `substrate-operator.cyverse.org/last-activity`
+annotation, at most once per `--activity-flush-interval` (1 minute) per
+analysis, with a patch that can't clobber other changes to the record. The
+leader reads it with each poll and suspends a running analysis when the
+latest traffic on any replica, or its actor's last update if later, is older
+than `spec.suspend.idleTimeoutSeconds`, or `--default-idle-timeout` when the
+spec sets none. The actor's update time is no earlier than its last resume,
+so a resumed analysis gets a full timeout; Substrate doesn't rewrite a running
+actor on a timer, as the live run confirmed. Timeouts much shorter than the
+flush interval would see other replicas' traffic late. The suspend is async;
+the snapshot uploads in the background.
+
+`--default-idle-timeout` is 0 (off) until the default is decided, and
+app-exposer doesn't set `spec.suspend` yet.
 
 An open browser tab generates traffic by itself. JupyterLab, for example,
 polls `/api/kernels`, `/api/sessions` and `/api/terminals`, so "any request"
@@ -398,6 +451,8 @@ list of request paths (and WebSocket message types) to ignore. Apps without
 an entry fall back to "any request or frame", which is safe but never
 suspends while a tab is open. The JupyterLab and RStudio entries have to be
 worked out by watching real sessions; none of this was measured in C0.
+**Not implemented yet:** every app is in the fallback today, and WebSocket
+traffic is counted by bytes, so control frames such as pings count too.
 
 ## Data path
 
@@ -459,11 +514,18 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
    Failed when its worker pod was deleted, nothing on deleting it afterwards;
    a second analysis was republished as Running after an operator restart
    and published Completed on delete. SIGTERM releases the Lease.
-3. **Edge proxy.** Router dialing, Keycloak login and allowed users, the
-   loading page, explicit resume, activity tracking and idle suspend.
+3. **Edge proxy — done (2026-12-03), except the per-app activity rules.**
+   Router dialing, Keycloak login and allowed users, the loading page,
+   resume on page load, activity tracking shared through the records, and
+   leader-run idle suspend; see The edge proxy for the live results. The
+   login flow is tested against a fake token endpoint only; it needs a run
+   against real Keycloak with the edge client registered (phase 5).
 4. **Data path.** `vice-transfers`, `vice-init`, the broker, terrain JWT
    signing, egress policies. Spike 6 on QA first.
-5. **Deployment.** Manifests in the deployments repo; registration with
+5. **Deployment.** Manifests in the deployments repo, including the
+   wildcard route to the edge, the podCertificate volume, the operator's
+   SPIFFE ID in the router's `ingressAllowedSPIFFEIDs`, and the edge's
+   Keycloak client with `--edge-callback-url` as a redirect URI; registration with
    `vice-operator-tool add`, last in priority or draining until it should
    take general traffic. The operator's Kubernetes RBAC: ConfigMaps and
    Leases in its own namespace, and `get` on `pods/log` in the worker pool
@@ -483,6 +545,12 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
   de-database's job statuses, job-status-listener, app-exposer's reconciler
   mapping (`reconciler/reconciler.go`) and the UI.
 - The idle-suspend default, and whether apps can opt out.
+- Idle suspend judges by traffic only: a long computation with the browser
+  closed looks idle and gets suspended mid-run. Counting CPU use from the
+  actor (if Substrate exposes it) or letting users pin an analysis may be
+  needed.
+- The loading page says "Launching" while resuming too; it may want a
+  "Resuming" heading.
 - Whether a `CRASHED` analysis should offer the user a "restore to last
   suspend" button rather than failing.
 - Worker pool shapes for production, and how many of each.

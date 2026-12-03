@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cyverse-de/app-exposer/constants"
+	"github.com/cyverse-de/app-exposer/vicepages"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,7 @@ func TestComputeStage(t *testing.T) {
 		pods      []apiv1.Pod
 		depReady  bool
 		svcExists bool
-		wantStage Stage
+		wantStage vicepages.Stage
 		wantError string
 	}{
 		{
@@ -33,7 +34,7 @@ func TestComputeStage(t *testing.T) {
 			pods:      nil,
 			depReady:  false,
 			svcExists: false,
-			wantStage: StageDeploying,
+			wantStage: vicepages.StageDeploying,
 		},
 		{
 			name: "pending pods returns deploying",
@@ -42,7 +43,7 @@ func TestComputeStage(t *testing.T) {
 			},
 			depReady:  false,
 			svcExists: true,
-			wantStage: StageDeploying,
+			wantStage: vicepages.StageDeploying,
 		},
 		{
 			name: "running pods not ready returns starting",
@@ -58,7 +59,7 @@ func TestComputeStage(t *testing.T) {
 			},
 			depReady:  false,
 			svcExists: true,
-			wantStage: StageStarting,
+			wantStage: vicepages.StageStarting,
 		},
 		{
 			name: "all ready returns almost-ready when dep not ready",
@@ -77,7 +78,7 @@ func TestComputeStage(t *testing.T) {
 			},
 			depReady:  false,
 			svcExists: true,
-			wantStage: StageAlmostReady,
+			wantStage: vicepages.StageAlmostReady,
 		},
 		{
 			name: "dep ready and svc exists returns ready",
@@ -96,7 +97,7 @@ func TestComputeStage(t *testing.T) {
 			},
 			depReady:  true,
 			svcExists: true,
-			wantStage: StageReady,
+			wantStage: vicepages.StageReady,
 		},
 		{
 			name: "crashloopbackoff returns error",
@@ -121,7 +122,7 @@ func TestComputeStage(t *testing.T) {
 			},
 			depReady:  false,
 			svcExists: true,
-			wantStage: StageError,
+			wantStage: vicepages.StageError,
 			wantError: "container \"analysis\" is in CrashLoopBackOff",
 		},
 	}
@@ -279,7 +280,7 @@ func TestHandleLoadingStatus(t *testing.T) {
 		subdomain  string
 		setup      func(t *testing.T, clientset *fake.Clientset, gwClientset *gatewayfake.Clientset, analysisID string)
 		wantReady  bool
-		wantStage  Stage
+		wantStage  vicepages.Stage
 		// verify is called after the handler succeeds to perform extra assertions.
 		verify func(t *testing.T, gwClientset *gatewayfake.Clientset, analysisID string)
 	}{
@@ -298,7 +299,7 @@ func TestHandleLoadingStatus(t *testing.T) {
 				require.NoError(t, err)
 			},
 			wantReady: false,
-			wantStage: StageDeploying,
+			wantStage: vicepages.StageDeploying,
 		},
 		{
 			name:       "ready analysis returns ready and swaps route",
@@ -368,7 +369,7 @@ func TestHandleLoadingStatus(t *testing.T) {
 				require.NoError(t, err)
 			},
 			wantReady: true,
-			wantStage: StageReady,
+			wantStage: vicepages.StageReady,
 			verify: func(t *testing.T, gwClientset *gatewayfake.Clientset, analysisID string) {
 				t.Helper()
 				// Verify the HTTPRoute was swapped to the analysis service.
@@ -400,7 +401,7 @@ func TestHandleLoadingStatus(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, http.StatusOK, rec.Code)
 
-			var resp LoadingStatusResponse
+			var resp vicepages.LoadingStatusResponse
 			err = json.Unmarshal(rec.Body.Bytes(), &resp)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantReady, resp.Ready)

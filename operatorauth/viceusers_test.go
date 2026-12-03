@@ -1,4 +1,4 @@
-package main
+package operatorauth
 
 import (
 	"net/http"
@@ -42,7 +42,7 @@ func runCallback(t *testing.T, cfg *ViceUsersAuthConfig, rawQuery string) *httpt
 	req := httptest.NewRequest(http.MethodGet, "/vice-users/callback?"+rawQuery, nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	if err := handleViceUsersCallback(cfg)(c); err != nil {
+	if err := HandleViceUsersCallback(cfg)(c); err != nil {
 		e.HTTPErrorHandler(err, c)
 	}
 	return rec

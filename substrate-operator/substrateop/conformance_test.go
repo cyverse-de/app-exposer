@@ -43,7 +43,8 @@ func newTestOperator(t *testing.T, ate *atefake.Control, observers ...state.Obse
 	kube := fake.NewClientset()
 	records := store.NewConfigMaps(kube, "substrate")
 	cache, leader := state.NewCache(), &state.Leader{}
-	op, err := New(Deps{ATE: ate, Records: records, Kube: kube, Pin: fakePin, Cache: cache, Leader: leader}, Config{
+	deps := Deps{ATE: ate, Records: records, Kube: kube, Pin: fakePin, Cache: cache, Leader: leader, Activity: state.NewActivity(records, time.Hour)}
+	op, err := New(deps, Config{
 		ClusterName:        "test",
 		UserSuffix:         "@example.org",
 		FrontendBaseURL:    "https://cyverse.run",

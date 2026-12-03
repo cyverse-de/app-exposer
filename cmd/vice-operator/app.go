@@ -30,7 +30,7 @@ type AppConfig struct {
 	SwaggerCfg        *operatorauth.SwaggerAuthConfig
 	AdminRole         string
 	AdminEntitlements []string
-	ViceUsersCfg      *ViceUsersAuthConfig
+	ViceUsersCfg      *operatorauth.ViceUsersAuthConfig
 }
 
 // NewApp creates a new App with all operator routes registered.
@@ -83,7 +83,7 @@ func NewApp(cfg AppConfig) *App {
 	// end user's browser here directly. Registered only when a state HMAC
 	// secret is configured.
 	if viceUsersCfg != nil {
-		e.GET(viceUsersCallbackPath, handleViceUsersCallback(viceUsersCfg))
+		e.GET(operatorauth.ViceUsersCallbackPath, operatorauth.HandleViceUsersCallback(viceUsersCfg))
 	}
 
 	// All API routes go through an optional auth group.

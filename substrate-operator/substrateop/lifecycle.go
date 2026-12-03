@@ -95,7 +95,7 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	if actor != nil {
 		o.cache.Put(state.Entry{Record: *rec, Actor: actor})
 	}
-	o.resumeInBackground(rec)
+	o.ResumeInBackground(rec)
 	// The analysis exists now, so the launch reports success even if the
 	// describe failed: a 5xx would send the scheduler to another operator.
 	return c.JSON(http.StatusCreated, o.describe(rec, actor))
@@ -123,6 +123,7 @@ func (o *Operator) launchRecord(ctx context.Context, spec *opapi.AnalysisSpec) (
 		Template:     naming.Template(string(spec.ExternalID)),
 		AllowedUsers: []string{owner},
 		Resources:    o.grantedResources(spec.Resources),
+		AppPort:      spec.Container.Ports[0],
 	}
 	if spec.Suspend != nil {
 		rec.IdleTimeoutSeconds = &spec.Suspend.IdleTimeoutSeconds
@@ -230,14 +231,14 @@ func (o *Operator) HandleResume(c echo.Context) error {
 		s, _ := state.AnalysisState(actor)
 		return echo.NewHTTPError(http.StatusConflict, "the analysis can't be resumed from state "+string(s))
 	}
-	o.resumeInBackground(rec)
+	o.ResumeInBackground(rec)
 	return c.NoContent(http.StatusAccepted)
 }
 
-// resumeInBackground resumes the actor without holding the request open: a
+// ResumeInBackground resumes the actor without holding the request open: a
 // first boot includes pulling the image, which can take minutes. A resume
 // already in flight for the analysis makes this a no-op.
-func (o *Operator) resumeInBackground(rec *store.Record) {
+func (o *Operator) ResumeInBackground(rec *store.Record) {
 	if _, inFlight := o.resuming.LoadOrStore(rec.AnalysisID, struct{}{}); inFlight {
 		return
 	}

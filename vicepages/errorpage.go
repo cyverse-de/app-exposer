@@ -1,8 +1,7 @@
-package operator
+package vicepages
 
 import (
 	"net/http"
-	"strings"
 )
 
 // errorPageData is the template data for the styled HTML error page.
@@ -21,9 +20,5 @@ func ErrorPageHTML(code int, message string) (string, error) {
 	if message == title {
 		message = ""
 	}
-	var buf strings.Builder
-	if err := errorTemplate.Execute(&buf, errorPageData{Code: code, Title: title, Message: message}); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
+	return render(errorTemplate, errorPageData{Code: code, Title: title, Message: message})
 }

@@ -33,7 +33,7 @@ func (o *Operator) RedrivePending(_ context.Context, entries []state.Entry) {
 		log.Warnf("analysis %s has waited %s for its first resume; starting it again, since the replica that launched it probably stopped before the resume began, or the last attempt failed",
 			id, waited.Round(time.Second))
 		o.redrivenAt[id] = time.Now()
-		o.resumeInBackground(&e.Record)
+		o.ResumeInBackground(&e.Record)
 	}
 	for id := range o.redrivenAt {
 		if !pending[id] {

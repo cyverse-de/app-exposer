@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cyverse-de/app-exposer/common"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -22,7 +24,12 @@ const (
 	analysisIDLabel = "analysis-id"
 	recordKey       = "analysis.json"
 	namePrefix      = "analysis-"
+	// lastActivityAnnotation holds the record's LastActivity. It lives outside
+	// the record's JSON so a replica can update it with a small patch.
+	lastActivityAnnotation = "substrate-operator.cyverse.org/last-activity"
 )
+
+var log = common.Log
 
 // Record is what the operator knows about an analysis beyond Substrate's view.
 type Record struct {
@@ -45,6 +52,12 @@ type Record struct {
 	// operator default.
 	IdleTimeoutSeconds *int                   `json:"idleTimeoutSeconds,omitempty"`
 	Resources          opapi.GrantedResources `json:"resources"`
+	// AppPort is the app container's port, which the edge proxy connects to.
+	AppPort int `json:"appPort"`
+
+	// LastActivity is the latest user traffic any replica has recorded for
+	// the analysis; zero if none yet.
+	LastActivity time.Time `json:"-"`
 }
 
 // NotFoundError reports that no record exists for an analysis.
@@ -76,7 +89,7 @@ func (s *ConfigMaps) configMap(r *Record) (*corev1.ConfigMap, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encoding record for analysis %s: %w", r.AnalysisID, err)
 	}
-	return &corev1.ConfigMap{
+	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      configMapName(r.AnalysisID),
 			Namespace: s.namespace,
@@ -86,7 +99,11 @@ func (s *ConfigMaps) configMap(r *Record) (*corev1.ConfigMap, error) {
 			},
 		},
 		Data: map[string]string{recordKey: string(data)},
-	}, nil
+	}
+	if !r.LastActivity.IsZero() {
+		cm.Annotations = map[string]string{lastActivityAnnotation: r.LastActivity.UTC().Format(time.RFC3339)}
+	}
+	return cm, nil
 }
 
 // Put creates or replaces the record for r.AnalysisID.
@@ -146,10 +163,35 @@ func (s *ConfigMaps) Delete(ctx context.Context, id opapi.AnalysisID) error {
 	return nil
 }
 
+// SetLastActivity records user traffic for an analysis. It patches only the
+// annotation, so it can't overwrite a concurrent change to the record, and
+// setting it on a deleted analysis succeeds.
+func (s *ConfigMaps) SetLastActivity(ctx context.Context, id opapi.AnalysisID, t time.Time) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{
+		lastActivityAnnotation: t.UTC().Format(time.RFC3339),
+	}}})
+	if err != nil {
+		return err
+	}
+	_, err = s.client.CoreV1().ConfigMaps(s.namespace).Patch(ctx, configMapName(id), types.MergePatchType, patch, metav1.PatchOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("recording activity for analysis %s: %w", id, err)
+	}
+	return nil
+}
+
 func decode(cm *corev1.ConfigMap) (*Record, error) {
 	var r Record
 	if err := json.Unmarshal([]byte(cm.Data[recordKey]), &r); err != nil {
 		return nil, fmt.Errorf("decoding record in ConfigMap %s; it was probably edited by hand: %w", cm.Name, err)
+	}
+	if v, ok := cm.Annotations[lastActivityAnnotation]; ok {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			// Losing the time only makes the analysis look idle sooner.
+			log.Warnf("ConfigMap %s has an unreadable %s annotation %q, probably from a hand edit; ignoring it", cm.Name, lastActivityAnnotation, v)
+		}
+		r.LastActivity = t
 	}
 	return &r, nil
 }

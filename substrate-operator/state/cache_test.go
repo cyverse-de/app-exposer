@@ -103,12 +103,18 @@ func TestCacheUpdate(t *testing.T) {
 	}
 }
 
-func TestCacheCount(t *testing.T) {
+func TestCacheCountAndFind(t *testing.T) {
 	c := NewCache()
 	c.Put(entry("a", ateapi.ActorState_ACTOR_STATE_RUNNING))
 	c.Put(entry("b", ateapi.ActorState_ACTOR_STATE_SUSPENDED))
 	c.Put(entry("c", ateapi.ActorState_ACTOR_STATE_RUNNING))
 	if got := c.Count(func(e Entry) bool { return e.Actor.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_RUNNING }); got != 2 {
 		t.Errorf("Count = %d, want 2", got)
+	}
+	if e, ok := c.Find(func(e Entry) bool { return e.Record.AnalysisID == "b" }); !ok || e.Record.AnalysisID != "b" {
+		t.Errorf("Find(b) = %v, %v", e.Record.AnalysisID, ok)
+	}
+	if _, ok := c.Find(func(Entry) bool { return false }); ok {
+		t.Error("Find with no match reported one")
 	}
 }

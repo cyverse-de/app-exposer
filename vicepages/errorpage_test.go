@@ -1,4 +1,4 @@
-package operator
+package vicepages
 
 import (
 	"net/http"

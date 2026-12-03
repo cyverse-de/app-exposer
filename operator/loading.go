@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/cyverse-de/app-exposer/constants"
+	"github.com/cyverse-de/app-exposer/vicepages"
 	"github.com/labstack/echo/v4"
 	apiv1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,62 +23,11 @@ var errAnalysisNotFound = errors.New("analysis not found")
 // waitingRefreshSeconds is the interval between page reloads on the waiting page.
 const waitingRefreshSeconds = 5
 
-// waitingPageData holds the template data for the waiting page.
-type waitingPageData struct {
-	RefreshSeconds int
-}
-
-// Stage names one of the discrete phases a VICE analysis passes
-// through between submit and ready. Typed so the compiler flags typos
-// in comparisons against the StageX constants below.
-type Stage string
-
-const (
-	StageDeploying   Stage = "deploying"
-	StageStarting    Stage = "starting"
-	StageAlmostReady Stage = "almost-ready"
-	StageReady       Stage = "ready"
-	StageError       Stage = "error"
-)
-
-// LoadingStatusResponse is the JSON response for the loading page status endpoint.
-type LoadingStatusResponse struct {
-	Ready bool             `json:"ready"`
-	Stage Stage            `json:"stage"`
-	Error string           `json:"error"`
-	Pods  []LoadingPodInfo `json:"pods"`
-}
-
-// LoadingPodInfo holds pod status for the loading page.
-type LoadingPodInfo struct {
-	Name              string                   `json:"name"`
-	Phase             string                   `json:"phase"`
-	Ready             bool                     `json:"ready"`
-	RestartCount      int32                    `json:"restartCount"`
-	ContainerStatuses []LoadingContainerStatus `json:"containerStatuses"`
-}
-
-// LoadingContainerStatus holds per-container status for the loading page.
-type LoadingContainerStatus struct {
-	Name         string `json:"name"`
-	State        string `json:"state"`
-	Reason       string `json:"reason"`
-	Ready        bool   `json:"ready"`
-	RestartCount int32  `json:"restartCount"`
-}
-
-// loadingPageData is the template data for the loading page.
-type loadingPageData struct {
-	AppName    string
-	AnalysisID string
-	TimeoutMs  int64
-}
-
 // computeStage determines the loading stage from pod state and resource readiness.
 // Returns the stage and an error message (empty if no error).
-func computeStage(pods []apiv1.Pod, depReady, svcExists bool) (Stage, string) {
+func computeStage(pods []apiv1.Pod, depReady, svcExists bool) (vicepages.Stage, string) {
 	if len(pods) == 0 {
-		return StageDeploying, ""
+		return vicepages.StageDeploying, ""
 	}
 
 	// Check for error conditions first.
@@ -86,7 +36,7 @@ func computeStage(pods []apiv1.Pod, depReady, svcExists bool) (Stage, string) {
 			if cs.RestartCount > 2 && cs.State.Waiting != nil {
 				reason := cs.State.Waiting.Reason
 				if reason == "CrashLoopBackOff" || reason == "Error" {
-					return StageError, fmt.Sprintf("container %q is in %s (restarted %d times)",
+					return vicepages.StageError, fmt.Sprintf("container %q is in %s (restarted %d times)",
 						cs.Name, reason, cs.RestartCount)
 				}
 			}
@@ -102,12 +52,12 @@ func computeStage(pods []apiv1.Pod, depReady, svcExists bool) (Stage, string) {
 		}
 	}
 	if allPending {
-		return StageDeploying, ""
+		return vicepages.StageDeploying, ""
 	}
 
 	// Check if deployment is ready and service exists.
 	if depReady && svcExists {
-		return StageReady, ""
+		return vicepages.StageReady, ""
 	}
 
 	// Check if all pod containers are ready.
@@ -119,18 +69,18 @@ func computeStage(pods []apiv1.Pod, depReady, svcExists bool) (Stage, string) {
 		}
 	}
 	if allContainersReady {
-		return StageAlmostReady, ""
+		return vicepages.StageAlmostReady, ""
 	}
 
-	return StageStarting, ""
+	return vicepages.StageStarting, ""
 }
 
-// buildLoadingPodInfo converts K8s Pod objects to LoadingPodInfo.
-func buildLoadingPodInfo(pods []apiv1.Pod) []LoadingPodInfo {
-	result := make([]LoadingPodInfo, 0, len(pods))
+// buildLoadingPodInfo converts K8s Pod objects to vicepages.LoadingPodInfo.
+func buildLoadingPodInfo(pods []apiv1.Pod) []vicepages.LoadingPodInfo {
+	result := make([]vicepages.LoadingPodInfo, 0, len(pods))
 	for _, pod := range pods {
 		var totalRestarts int32
-		var containers []LoadingContainerStatus
+		var containers []vicepages.LoadingContainerStatus
 
 		for _, cs := range pod.Status.ContainerStatuses {
 			totalRestarts += cs.RestartCount
@@ -141,7 +91,7 @@ func buildLoadingPodInfo(pods []apiv1.Pod) []LoadingPodInfo {
 			containers = append(containers, containerStatusToLoading(cs))
 		}
 
-		result = append(result, LoadingPodInfo{
+		result = append(result, vicepages.LoadingPodInfo{
 			Name:              pod.Name,
 			Phase:             string(pod.Status.Phase),
 			Ready:             isPodReady(pod),
@@ -152,10 +102,10 @@ func buildLoadingPodInfo(pods []apiv1.Pod) []LoadingPodInfo {
 	return result
 }
 
-// containerStatusToLoading converts a K8s ContainerStatus to LoadingContainerStatus.
-func containerStatusToLoading(cs apiv1.ContainerStatus) LoadingContainerStatus {
+// containerStatusToLoading converts a K8s ContainerStatus to vicepages.LoadingContainerStatus.
+func containerStatusToLoading(cs apiv1.ContainerStatus) vicepages.LoadingContainerStatus {
 	state, reason := containerStateString(cs.State)
-	return LoadingContainerStatus{
+	return vicepages.LoadingContainerStatus{
 		Name:         cs.Name,
 		State:        state,
 		Reason:       reason,
@@ -196,20 +146,16 @@ func (o *Operator) HandleLoadingPage(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to look up analysis.")
 	}
 
-	data := loadingPageData{
+	html, err := vicepages.LoadingPageHTML(vicepages.LoadingPage{
 		AppName:    appName,
 		AnalysisID: analysisID,
 		TimeoutMs:  o.loadingTimeoutMs,
-	}
-
-	// Buffer the template output before writing so we can return a 500 if
-	// rendering fails instead of writing a partial response body with a 200 header.
-	var buf strings.Builder
-	if err := loadingTemplate.Execute(&buf, data); err != nil {
+	})
+	if err != nil {
 		log.Errorf("rendering loading page for analysis %s: %v", analysisID, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to render loading page")
 	}
-	return c.HTML(http.StatusOK, buf.String())
+	return c.HTML(http.StatusOK, html)
 }
 
 // HandleLoadingStatus returns the current loading status for the analysis
@@ -224,9 +170,9 @@ func (o *Operator) HandleLoadingStatus(c echo.Context) error {
 		if errors.Is(err, errAnalysisNotFound) {
 			// No analysis yet — report deploying stage so callers get a
 			// consistent JSON response rather than a 404.
-			return c.JSON(http.StatusOK, LoadingStatusResponse{
+			return c.JSON(http.StatusOK, vicepages.LoadingStatusResponse{
 				Ready: false,
-				Stage: StageDeploying,
+				Stage: vicepages.StageDeploying,
 			})
 		}
 		log.Errorf("resolveSubdomain failed for host %q: %v", host, err)
@@ -259,7 +205,7 @@ func (o *Operator) HandleLoadingStatus(c echo.Context) error {
 	}
 
 	stage, errMsg := computeStage(podList.Items, depReady, svcExists)
-	ready := stage == StageReady
+	ready := stage == vicepages.StageReady
 
 	// Perform route swap if ready. If the swap fails, report an error to the
 	// loading page so the user sees a meaningful message instead of being
@@ -267,13 +213,13 @@ func (o *Operator) HandleLoadingStatus(c echo.Context) error {
 	if ready {
 		if swapErr := o.SwapRoute(ctx, analysisID); swapErr != nil {
 			log.Errorf("route swap failed for analysis %s: %v", analysisID, swapErr)
-			stage = StageError
+			stage = vicepages.StageError
 			errMsg = fmt.Sprintf("route swap failed: %v", swapErr)
 			ready = false
 		}
 	}
 
-	return c.JSON(http.StatusOK, LoadingStatusResponse{
+	return c.JSON(http.StatusOK, vicepages.LoadingStatusResponse{
 		Ready: ready,
 		Stage: stage,
 		Error: errMsg,
@@ -284,13 +230,12 @@ func (o *Operator) HandleLoadingStatus(c echo.Context) error {
 // renderWaitingPage renders the waiting page template. Used when no analysis
 // matches the requested subdomain yet.
 func renderWaitingPage(c echo.Context) error {
-	data := waitingPageData{RefreshSeconds: waitingRefreshSeconds}
-	var buf strings.Builder
-	if err := waitingTemplate.Execute(&buf, data); err != nil {
+	html, err := vicepages.WaitingPageHTML(waitingRefreshSeconds)
+	if err != nil {
 		log.Errorf("rendering waiting page: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to render waiting page")
 	}
-	return c.HTML(http.StatusOK, buf.String())
+	return c.HTML(http.StatusOK, html)
 }
 
 // resolveSubdomain extracts the subdomain from the Host header and looks up

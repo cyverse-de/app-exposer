@@ -17,6 +17,7 @@ import (
 	"github.com/cyverse-de/app-exposer/operator"
 	"github.com/cyverse-de/app-exposer/operatorauth"
 	"github.com/cyverse-de/app-exposer/vicebuild"
+	"github.com/cyverse-de/app-exposer/vicepages"
 	"github.com/cyverse-de/go-mod/viceauth"
 	"github.com/sirupsen/logrus"
 	resourcev1 "k8s.io/apimachinery/pkg/api/resource"
@@ -282,7 +283,7 @@ func main() {
 	// operatorCallbackURL is the single static redirect_uri vice-proxy sends to
 	// Keycloak for the vice-users client. vice-proxy carries the real app URL
 	// in a signed state blob; this operator relays the authorization code back
-	// to it (see handleViceUsersCallback). Left empty when --public-url is
+	// to it (see operatorauth.HandleViceUsersCallback). Left empty when --public-url is
 	// unset so vice-proxy's own startup validation can flag the gap.
 	var operatorCallbackURL string
 	if publicURL != "" {
@@ -290,7 +291,7 @@ func main() {
 		if parseErr != nil {
 			log.Fatalf("--public-url must be a valid URL, got %q: %v", publicURL, parseErr)
 		}
-		operatorCallbackURL = parsedPublicURL.JoinPath(viceUsersCallbackPath).String()
+		operatorCallbackURL = parsedPublicURL.JoinPath(operatorauth.ViceUsersCallbackPath).String()
 	}
 
 	// Build the cluster config map from flags. All keys are always written so
@@ -531,16 +532,16 @@ func main() {
 	}
 	verifier := operatorauth.BuildAPIVerifier(provider, apiAuthIssuerURL, apiAuthClientID)
 
-	swaggerCfg, err := operatorauth.BuildSwaggerAuthConfig(provider, swaggerClientID, swaggerClientSecret, swaggerCookieSecret, operator.LoginPageHTML)
+	swaggerCfg, err := operatorauth.BuildSwaggerAuthConfig(provider, swaggerClientID, swaggerClientSecret, swaggerCookieSecret, vicepages.LoginPageHTML)
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
 
 	// The vice-users OAuth callback relay is enabled only when a state HMAC
 	// secret is configured; baseDomain bounds where the relay may redirect.
-	var viceUsersCfg *ViceUsersAuthConfig
+	var viceUsersCfg *operatorauth.ViceUsersAuthConfig
 	if stateHMACSecret != "" {
-		viceUsersCfg = &ViceUsersAuthConfig{
+		viceUsersCfg = &operatorauth.ViceUsersAuthConfig{
 			StateCodec: viceauth.NewCodec([]byte(stateHMACSecret)),
 			BaseDomain: baseDomain,
 		}
