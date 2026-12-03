@@ -35,14 +35,15 @@ func withTarget(r *http.Request, rec *store.Record) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), targetKey{}, t))
 }
 
-// upstreamHost names an actor's port as a URL host. Atespace and actor names
-// are DNS labels, so the dot separates them unambiguously, and the transport
-// pools connections per actor.
-func upstreamHost(t target) string {
-	return net.JoinHostPort(t.actor+"."+t.atespace, strconv.Itoa(t.port))
+// ActorURL is the URL of port on an actor, for clients using
+// ActorTransport. Atespace and actor names are DNS labels, so the dot in its
+// host separates them unambiguously, and the transport pools connections per
+// actor.
+func ActorURL(atespace, actor string, port int) *url.URL {
+	return &url.URL{Scheme: "http", Host: net.JoinHostPort(actor+"."+atespace, strconv.Itoa(port))}
 }
 
-// parseUpstreamHost reverses upstreamHost.
+// parseUpstreamHost reverses ActorURL's host.
 func parseUpstreamHost(addr string) (atespace, actor string, port int, err error) {
 	host, p, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -56,10 +57,10 @@ func parseUpstreamHost(addr string) (atespace, actor string, port int, err error
 	return atespace, actor, port, err
 }
 
-// newProxy returns the reverse proxy to actors. Inside the router's tunnel
-// the app speaks plain HTTP.
-func newProxy(dial DialFunc, activity *state.Activity) http.Handler {
-	transport := &http.Transport{
+// ActorTransport sends requests for ActorURLs through dial. Inside the
+// router's tunnel actors speak plain HTTP.
+func ActorTransport(dial DialFunc) *http.Transport {
+	return &http.Transport{
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			atespace, actor, port, err := parseUpstreamHost(addr)
 			if err != nil {
@@ -72,10 +73,15 @@ func newProxy(dial DialFunc, activity *state.Activity) http.Handler {
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     90 * time.Second,
 	}
+}
+
+// newProxy returns the reverse proxy to actors.
+func newProxy(dial DialFunc, activity *state.Activity) http.Handler {
+	transport := ActorTransport(dial)
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			t := pr.In.Context().Value(targetKey{}).(target)
-			pr.SetURL(&url.URL{Scheme: "http", Host: upstreamHost(t)})
+			pr.SetURL(ActorURL(t.atespace, t.actor, t.port))
 			pr.SetXForwarded()
 			// Apps build links from Host, as they did behind vice-proxy.
 			pr.Out.Host = pr.In.Host

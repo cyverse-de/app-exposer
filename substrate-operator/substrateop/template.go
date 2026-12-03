@@ -3,7 +3,9 @@ package substrateop
 import (
 	"cmp"
 	"maps"
+	"path"
 	"slices"
+	"strconv"
 
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/substrate-operator/images"
@@ -12,8 +14,14 @@ import (
 )
 
 const (
-	appContainerName = "app"
-	workVolumeName   = "work"
+	appContainerName       = "app"
+	transfersContainerName = "transfers"
+	workVolumeName         = "work"
+	trustVolumeName        = "egress-trust"
+	// trustDir holds the CAs the transfers container trusts: the egress
+	// gateway's, which signs its intercepted broker connection, and public ones.
+	trustDir  = "/run/ate/egress-trust-bundle"
+	trustFile = "trust-bundle.pem"
 	// defaultWorkingDir holds the durable working directory when neither the
 	// app nor its image names one. The app then starts in "/", outside it.
 	defaultWorkingDir = "/de-app-work"
@@ -59,6 +67,7 @@ func workingDir(spec *opapi.AnalysisSpec, image images.Image) string {
 // analysis gets its own, because templates are immutable and take no
 // per-actor settings.
 func (o *Operator) actorTemplate(spec *opapi.AnalysisSpec, r *store.Record, image images.Image) *ateapi.ActorTemplate {
+	dir := workingDir(spec, image)
 	app := &ateapi.Container{
 		Name:  appContainerName,
 		Image: image.Ref,
@@ -70,18 +79,30 @@ func (o *Operator) actorTemplate(spec *opapi.AnalysisSpec, r *store.Record, imag
 		}},
 		VolumeMounts: []*ateapi.VolumeMount{{
 			Name:      workVolumeName,
-			MountPath: workingDir(spec, image),
+			MountPath: dir,
 		}},
 	}
 	if spec.Container.EntryPoint != "" {
 		app.Command = []string{spec.Container.EntryPoint}
 	}
 
+	containers := []*ateapi.Container{app}
+	volumes := []*ateapi.Volume{{Name: workVolumeName, DurableDir: &ateapi.DurableDirVolumeSource{}}}
+	if t := o.cfg.Transfers; t != nil {
+		containers = append(containers, transfersContainer(t, dir, spec.Container.UID))
+		volumes = append(volumes, &ateapi.Volume{Name: trustVolumeName, SystemInfo: &ateapi.SystemInfoVolumeSource{
+			DataSources: []*ateapi.SystemInfoDataSource{{TrustBundle: &ateapi.TrustBundleDataSource{
+				Names: []string{"egress-mitm.ate.dev", "system-roots.ate.dev"},
+				Path:  trustFile,
+			}}},
+		}})
+	}
+
 	return &ateapi.ActorTemplate{
 		Metadata:       &ateapi.ResourceMetadata{Atespace: r.Atespace, Name: r.Template},
 		WorkerSelector: &ateapi.Selector{MatchLabels: o.cfg.WorkerSelector},
-		Containers:     []*ateapi.Container{app},
-		Volumes:        []*ateapi.Volume{{Name: workVolumeName, DurableDir: &ateapi.DurableDirVolumeSource{}}},
+		Containers:     containers,
+		Volumes:        volumes,
 		Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{
 			CpuMillicores: r.Resources.CPUMillicores,
 			MemoryBytes:   r.Resources.MemoryBytes,
@@ -91,6 +112,26 @@ func (o *Operator) actorTemplate(spec *opapi.AnalysisSpec, r *store.Record, imag
 			// A golden snapshot boots the template once at creation, holding a
 			// worker, and buys nothing when the template has a single actor.
 			GoldenSnapshotConfig: &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED},
+		},
+	}
+}
+
+// transfersContainer runs vice-transfers on the app's working directory. It
+// stages the inputs as it starts, alongside the app, and gives them to the
+// app's user.
+func transfersContainer(t *TransfersConfig, dir string, uid int) *ateapi.Container {
+	return &ateapi.Container{
+		Name:  transfersContainerName,
+		Image: t.Image,
+		Args:  []string{"--broker-url", t.BrokerURL.String(), "--dir", dir, "--uid", strconv.Itoa(uid)},
+		Env:   []*ateapi.EnvVar{{Name: "SSL_CERT_FILE", Value: path.Join(trustDir, trustFile)}},
+		// Substrate's default set lacks both: CHOWN gives downloads to the
+		// app's user, and DAC_OVERRIDE writes into its folders and reads its
+		// files for upload, whatever their modes.
+		SecurityContext: &ateapi.SecurityContext{Capabilities: &ateapi.Capabilities{Add: []string{"CHOWN", "DAC_OVERRIDE"}}},
+		VolumeMounts: []*ateapi.VolumeMount{
+			{Name: workVolumeName, MountPath: dir},
+			{Name: trustVolumeName, MountPath: trustDir},
 		},
 	}
 }

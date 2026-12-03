@@ -24,6 +24,7 @@ type Control struct {
 	atespaces map[string]bool
 	templates map[string]*ateapi.ActorTemplate
 	actors    map[string]*ateapi.Actor
+	policies  map[string]*ateapi.EgressPolicy
 	workers   []*ateapi.Worker
 }
 
@@ -33,6 +34,7 @@ func New(workers ...*ateapi.Worker) *Control {
 		atespaces: map[string]bool{},
 		templates: map[string]*ateapi.ActorTemplate{},
 		actors:    map[string]*ateapi.Actor{},
+		policies:  map[string]*ateapi.EgressPolicy{},
 		workers:   workers,
 	}
 }
@@ -55,6 +57,16 @@ func (f *Control) Template(atespace, name string) *ateapi.ActorTemplate {
 	defer f.mu.Unlock()
 	if t, ok := f.templates[key(atespace, name)]; ok {
 		return proto.CloneOf(t)
+	}
+	return nil
+}
+
+// EgressPolicy returns a copy of the named actor's egress policy, or nil.
+func (f *Control) EgressPolicy(atespace, name string) *ateapi.EgressPolicy {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p, ok := f.policies[key(atespace, name)]; ok {
+		return proto.CloneOf(p)
 	}
 	return nil
 }
@@ -113,6 +125,20 @@ func (f *Control) DeleteActorTemplate(_ context.Context, r *ateapi.DeleteActorTe
 	return t, nil
 }
 
+func (f *Control) CreateActorEgressPolicy(_ context.Context, r *ateapi.CreateActorEgressPolicyRequest, _ ...grpc.CallOption) (*ateapi.EgressPolicy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := key(r.GetActor().GetAtespace(), r.GetActor().GetName())
+	if _, ok := f.actors[k]; !ok {
+		return nil, status.Errorf(codes.NotFound, "actor %s not found", k)
+	}
+	if _, ok := f.policies[k]; ok {
+		return nil, status.Errorf(codes.AlreadyExists, "egress policy for %s exists", k)
+	}
+	f.policies[k] = proto.CloneOf(r.GetEgressPolicy())
+	return proto.CloneOf(r.GetEgressPolicy()), nil
+}
+
 func (f *Control) CreateActor(_ context.Context, r *ateapi.CreateActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -167,6 +193,7 @@ func (f *Control) DeleteActor(_ context.Context, r *ateapi.DeleteActorRequest, _
 		return nil, status.Errorf(codes.NotFound, "actor %s not found", k)
 	}
 	delete(f.actors, k)
+	delete(f.policies, k)
 	return a, nil
 }
 

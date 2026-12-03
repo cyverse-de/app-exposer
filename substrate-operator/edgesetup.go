@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cyverse-de/app-exposer/operatorauth"
+	"github.com/cyverse-de/app-exposer/substrate-operator/broker"
 	"github.com/cyverse-de/app-exposer/substrate-operator/edge"
 	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
@@ -57,31 +58,35 @@ func envOr(name, fallback string) string {
 	return fallback
 }
 
+// newRouter returns the atenet-router client the edge and file transfers
+// reach actors through.
+func (f *edgeFlags) newRouter(ateCAFile string) (*edge.Router, error) {
+	if f.router.CAFile == "" {
+		f.router.CAFile = ateCAFile
+	}
+	return edge.NewRouter(f.router)
+}
+
 // edgeDeps are what the edge shares with the rest of the operator.
 type edgeDeps struct {
+	dial       edge.DialFunc
 	cache      *state.Cache
 	activity   *state.Activity
 	resume     func(*store.Record)
 	baseDomain string
-	ateCAFile  string
 	apiIssuer  string
+	broker     *broker.Broker
+	brokerHost string
 }
 
 // newEdge builds the edge proxy's server, or returns nil if it's disabled.
 func newEdge(ctx context.Context, f *edgeFlags, d edgeDeps) (*echo.Echo, error) {
 	if f.port == 0 {
-		log.Warn("--edge-port is 0; the edge proxy is disabled and analyses are unreachable")
+		log.Warn("--edge-port is 0; the edge proxy is disabled, so analyses and the data broker are unreachable")
 		return nil, nil
 	}
-	if f.router.CAFile == "" {
-		f.router.CAFile = d.ateCAFile
-	}
-	router, err := edge.NewRouter(f.router)
-	if err != nil {
-		return nil, err
-	}
 	f.cfg.BaseDomain = d.baseDomain
-	deps := edge.Deps{Cache: d.cache, Activity: d.activity, Resume: d.resume, Dial: router.Dial}
+	deps := edge.Deps{Cache: d.cache, Activity: d.activity, Resume: d.resume, Dial: d.dial, Broker: d.broker, BrokerHost: d.brokerHost}
 	if !f.auth {
 		log.Warn("edge auth disabled (--edge-auth=false); anyone can reach every analysis")
 		return edge.New(deps, f.cfg), nil

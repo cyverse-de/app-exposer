@@ -85,6 +85,14 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	if err := ignoreExists(actor, err); err != nil {
 		return ateError(err, "creating the actor")
 	}
+	// The policy has to exist before the first resume: an actor without one
+	// has no egress at all.
+	if err := ignoreExists(o.ate.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{
+		Actor:        ref,
+		EgressPolicy: o.egressPolicy(rec),
+	})); err != nil {
+		return ateError(err, "creating the actor's egress policy")
+	}
 
 	if a, err := o.ate.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref}); err == nil {
 		actor = a
@@ -124,6 +132,12 @@ func (o *Operator) launchRecord(ctx context.Context, spec *opapi.AnalysisSpec) (
 		AllowedUsers: []string{owner},
 		Resources:    o.grantedResources(spec.Resources),
 		AppPort:      spec.Container.Ports[0],
+		Data: store.Data{
+			Inputs:       spec.InputPathListPaths,
+			OutputDir:    spec.OutputDirectory,
+			Excludes:     spec.ExcludeArguments,
+			FileMetadata: spec.FileMetadata,
+		},
 	}
 	if spec.Suspend != nil {
 		rec.IdleTimeoutSeconds = &spec.Suspend.IdleTimeoutSeconds
@@ -142,15 +156,21 @@ func (o *Operator) launchRecord(ctx context.Context, spec *opapi.AnalysisSpec) (
 	return rec, nil
 }
 
-// HandleDelete deletes the actor, then its template, then the record. A
-// failure leaves the record, so a retry knows what is left to delete.
+// HandleDelete deletes an analysis; deleting one that doesn't exist succeeds.
 func (o *Operator) HandleDelete(c echo.Context) error {
-	ctx := c.Request().Context()
-	id := opapi.AnalysisID(c.Param(opapi.AnalysisIDParam))
+	if err := o.remove(c.Request().Context(), opapi.AnalysisID(c.Param(opapi.AnalysisIDParam))); err != nil {
+		return err
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
+// remove deletes the actor, then its template, then the record. A failure
+// leaves the record, so a retry knows what is left to delete.
+func (o *Operator) remove(ctx context.Context, id opapi.AnalysisID) error {
 	rec, err := o.store.Get(ctx, id)
 	var nf *store.NotFoundError
 	if errors.As(err, &nf) {
-		return c.NoContent(http.StatusNoContent)
+		return nil
 	}
 	if err != nil {
 		log.Errorf("delete of analysis %s could not read its record; this usually means the k8s API is unavailable: %v", id, err)
@@ -174,7 +194,7 @@ func (o *Operator) HandleDelete(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "deleting the analysis record failed; see operator logs")
 	}
 	o.cache.Remove(id)
-	return c.NoContent(http.StatusNoContent)
+	return nil
 }
 
 // waitForActorGone polls until the actor has left DELETING, since its
@@ -243,7 +263,7 @@ func (o *Operator) ResumeInBackground(rec *store.Record) {
 		return
 	}
 	r := *rec
-	o.background("resuming analysis "+string(r.AnalysisID), func(ctx context.Context) error {
+	o.background("resuming analysis "+string(r.AnalysisID), o.cfg.ResumeTimeout, func(ctx context.Context) error {
 		defer o.resuming.Delete(r.AnalysisID)
 		resp, err := o.ate.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: actorRef(&r)})
 		if err != nil {

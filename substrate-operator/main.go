@@ -66,6 +66,7 @@ func run() error {
 		flushInterval    time.Duration
 		cpuCfg           cpustats.Config
 		edgeFlags        edgeFlags
+		transferFlags    transferFlags
 	)
 	flag.IntVar(&port, "port", 60001, "Listen port for the operator API")
 	flag.StringVar(&logLevel, "log-level", "info", "Log level")
@@ -83,6 +84,7 @@ func run() error {
 	flag.Int64Var(&cfg.DefaultResources.MemoryBytes, "default-memory-bytes", 4<<30, "Memory for analyses that don't ask")
 	flag.Int64Var(&cfg.MaxResources.CPUMillicores, "max-cpu-millicores", 4000, "Largest CPU grant; at most one worker's capacity")
 	flag.Int64Var(&cfg.MaxResources.MemoryBytes, "max-memory-bytes", 16<<30, "Largest memory grant; at most one worker's capacity")
+	flag.DurationVar(&cfg.TransferTimeout, "transfer-timeout", 4*time.Hour, "Bound on a transfer request: resuming the analysis, moving its files and, for save-and-exit, deleting it")
 	flag.DurationVar(&cfg.ResumeTimeout, "resume-timeout", 15*time.Minute, "Bound on a background resume, including a first boot's image pull")
 	flag.DurationVar(&cfg.PendingResumeAfter, "pending-resume-after", 2*time.Minute, "How long an analysis may wait for its first resume before the leader starts it again")
 	flag.DurationVar(&pollInterval, "poll-interval", 5*time.Second, "How often to refresh analysis state from Substrate")
@@ -103,6 +105,7 @@ func run() error {
 	flag.StringVar(&adminRole, "admin-role", "vice-operator", "Realm role that grants API access")
 	flag.StringVar(&adminEntitlement, "admin-entitlements", "", "Comma-separated entitlement values that grant API access")
 	edgeFlags.register()
+	transferFlags.register()
 	flag.Parse()
 
 	level, err := logrus.ParseLevel(logLevel)
@@ -133,7 +136,16 @@ func run() error {
 	control := ateapi.NewControlClient(conn)
 	records := store.NewConfigMaps(k8s, namespace)
 	cache, leader, activity := state.NewCache(), &state.Leader{}, state.NewActivity(records, flushInterval)
-	deps := substrateop.Deps{ATE: control, Records: records, Kube: k8s, Resolve: images.Resolve, Cache: cache, Leader: leader, Activity: activity}
+	transfers, dataBroker, err := transferFlags.setup(ctx, cache, ateCfg.CAFile)
+	if err != nil {
+		return err
+	}
+	cfg.Transfers = transfers
+	router, err := edgeFlags.newRouter(ateCfg.CAFile)
+	if err != nil {
+		return err
+	}
+	deps := substrateop.Deps{ATE: control, Records: records, Kube: k8s, Resolve: images.Resolve, Dial: router.Dial, Cache: cache, Leader: leader, Activity: activity}
 	if cfg.IdleCPUPercent > 0 {
 		sampler, err := cpustats.NewSampler(k8s, cpuCfg)
 		if err != nil {
@@ -211,8 +223,9 @@ func run() error {
 	op.RegisterRoutes(api)
 
 	edgeServer, err := newEdge(ctx, &edgeFlags, edgeDeps{
-		cache: cache, activity: activity, resume: op.ResumeInBackground,
-		baseDomain: frontend.Host, ateCAFile: ateCfg.CAFile, apiIssuer: issuerURL,
+		dial: router.Dial, cache: cache, activity: activity, resume: op.ResumeInBackground,
+		baseDomain: frontend.Host, apiIssuer: issuerURL,
+		broker: dataBroker, brokerHost: brokerHost(transfers),
 	})
 	if err != nil {
 		return err

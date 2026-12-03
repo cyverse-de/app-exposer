@@ -54,10 +54,25 @@ type Record struct {
 	Resources          opapi.GrantedResources `json:"resources"`
 	// AppPort is the app container's port, which the edge proxy connects to.
 	AppPort int `json:"appPort"`
+	// Data bounds what the analysis's transfers may read and write.
+	Data Data `json:"data"`
 
 	// LastActivity is the latest user traffic any replica has recorded for
 	// the analysis; zero if none yet.
 	LastActivity time.Time `json:"-"`
+}
+
+// Data is the part of the Data Store an analysis may use, all paths
+// absolute in the Data Store.
+type Data struct {
+	// Inputs are the files to stage, and folders, which end in "/".
+	Inputs []string `json:"inputs,omitempty"`
+	// OutputDir receives the working directory's files on upload.
+	OutputDir string `json:"outputDir"`
+	// Excludes are paths, relative to the working directory, not uploaded.
+	Excludes []string `json:"excludes,omitempty"`
+	// FileMetadata is applied to every uploaded file.
+	FileMetadata []opapi.MetadataAVU `json:"fileMetadata,omitempty"`
 }
 
 // NotFoundError reports that no record exists for an analysis.

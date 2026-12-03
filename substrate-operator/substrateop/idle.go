@@ -64,7 +64,7 @@ func (o *Operator) suspendInBackground(rec *store.Record) {
 		return
 	}
 	r := *rec
-	o.background("suspending idle analysis "+string(r.AnalysisID), func(ctx context.Context) error {
+	o.background("suspending idle analysis "+string(r.AnalysisID), o.cfg.ResumeTimeout, func(ctx context.Context) error {
 		defer o.suspending.Delete(r.AnalysisID)
 		resp, err := o.ate.SuspendActor(ctx, &ateapi.SuspendActorRequest{
 			Actor:   actorRef(&r),
