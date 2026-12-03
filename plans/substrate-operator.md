@@ -512,7 +512,19 @@ The edge listens on `--edge-port` behind a wildcard `*.<base-domain>` route
   browser back to the analysis host, which redeems the code. The session is a
   signed, host-only cookie (`--edge-session-ttl`), so every replica needs the
   same `EDGE_COOKIE_SECRET`. The client secret and the state and cookie keys
-  come from env vars, with flag fallbacks. The edge strips its cookies before
+  come from env vars, with flag fallbacks.
+- **Session cookies can't be edited.** The cookie is the session (user,
+  admin flag, expiry) and an HMAC-SHA256 of it under `EDGE_COOKIE_SECRET`;
+  a cookie whose signature doesn't verify counts as no session, so the
+  browser is sent to log in again. The admin flag comes from the verified
+  Keycloak token's entitlements at login. Since every user holds a signed
+  cookie, a short secret could be brute-forced offline to forge sessions,
+  admin ones included, so the edge refuses to start with a cookie secret
+  under 32 bytes (`openssl rand -base64 32` makes one). Anyone with the
+  secret can forge sessions, so it belongs in a Kubernetes Secret, not on
+  the command line. Sessions can't be revoked: an admin whose entitlement is
+  removed keeps admin access until the cookie expires, while allowed-users
+  changes apply on the next request. The edge strips its cookies before
   proxying, so code in the analysis never sees a visitor's session.
 - **Access.** The record's allowed users, or an admin entitlement
   (`--edge-admin-entitlements`), checked on every request, so a permissions
@@ -713,8 +725,8 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
    - **Keycloak and secrets.** The edge's Keycloak client, with
      `--edge-callback-url` as a redirect URI, and a first run of the login
      flow against real Keycloak. Secrets from env vars: the edge's client
-     secret, the OAuth state key, and `EDGE_COOKIE_SECRET`, shared by every
-     replica; plus the operator API's bearer auth, so app-exposer can call
+     secret, the OAuth state key, and `EDGE_COOKIE_SECRET` (at least 32
+     random bytes), shared by every replica; plus the operator API's bearer auth, so app-exposer can call
      it.
    - **Storage sizing.** Object storage for about `memory + durable dir`
      per suspended analysis over the 7-day suspend retention, and node disk

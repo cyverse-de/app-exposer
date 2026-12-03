@@ -43,7 +43,7 @@ func (f *edgeFlags) register() {
 	flag.StringVar(&f.clientSecret, "edge-client-secret", "", "OAuth client secret for analysis logins; prefer the EDGE_CLIENT_SECRET env var")
 	flag.StringVar(&f.login.CallbackURL, "edge-callback-url", "", "Redirect URI registered for the edge client, e.g. https://login.cyverse.run/auth/callback; the edge serves the callback relay there")
 	flag.StringVar(&f.stateSecret, "edge-state-secret", "", "HMAC key for the OAuth state; prefer the EDGE_STATE_SECRET env var")
-	flag.StringVar(&f.cookieSecret, "edge-cookie-secret", "", "HMAC key for session cookies, the same on every replica; prefer the EDGE_COOKIE_SECRET env var")
+	flag.StringVar(&f.cookieSecret, "edge-cookie-secret", "", "HMAC key for session cookies, at least 32 bytes and the same on every replica (e.g. from `openssl rand -base64 32`); prefer the EDGE_COOKIE_SECRET env var")
 	flag.DurationVar(&f.login.SessionTTL, "edge-session-ttl", 12*time.Hour, "How long an analysis login lasts")
 	flag.StringVar(&f.adminEntitlements, "edge-admin-entitlements", "", "Comma-separated entitlement values that grant access to every analysis")
 }

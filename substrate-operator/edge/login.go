@@ -42,6 +42,7 @@ type LoginConfig struct {
 	// the callback relay.
 	StateSecret []byte
 	// CookieSecret signs session cookies; every replica needs the same one.
+	// It must be at least MinCookieSecretBytes long.
 	CookieSecret []byte
 	// SessionTTL is how long a login lasts.
 	SessionTTL time.Duration
@@ -51,6 +52,11 @@ type LoginConfig struct {
 	// e.g. "@iplantcollaborative.org".
 	UserSuffix string
 }
+
+// MinCookieSecretBytes is the shortest cookie secret the edge accepts. Every
+// user holds a signed session cookie, so a short secret could be brute-forced
+// offline and used to forge sessions, admin ones included.
+const MinCookieSecretBytes = 32
 
 // Login runs the OAuth code flow for analysis hosts and checks the session
 // cookies it issues. Each analysis host gets its own host-only cookie.
@@ -85,6 +91,9 @@ func newLogin(endpoint oauth2.Endpoint, verifier *oidc.IDTokenVerifier, cfg Logi
 	if len(missing) > 0 {
 		slices.Sort(missing)
 		return nil, fmt.Errorf("edge login needs: %s", strings.Join(missing, ", "))
+	}
+	if n := len(cfg.CookieSecret); n < MinCookieSecretBytes {
+		return nil, fmt.Errorf("the edge cookie secret is %d bytes but must be at least %d; generate one with `openssl rand -base64 32`", n, MinCookieSecretBytes)
 	}
 	if cfg.SessionTTL <= 0 {
 		return nil, errors.New("the edge session TTL must be positive")

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,13 +74,50 @@ func (k *fakeKeycloak) login(t *testing.T, callbackURL string) *Login {
 	verifier := oidc.NewVerifier(testIssuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&k.key.PublicKey}}, &oidc.Config{SkipClientIDCheck: true, SupportedSigningAlgs: []string{oidc.ES256}})
 	l, err := newLogin(oauth2.Endpoint{AuthURL: testIssuer + "/auth", TokenURL: k.server.URL}, verifier, LoginConfig{
 		ClientID: "vice", ClientSecret: "secret", CallbackURL: callbackURL,
-		StateSecret: []byte("state-key"), CookieSecret: []byte("cookie-key"),
+		StateSecret: []byte("state-key"), CookieSecret: testCookieSecret,
 		SessionTTL: time.Hour, AdminEntitlements: []string{"de-admins"}, UserSuffix: "@iplantcollaborative.org",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return l
+}
+
+// testCookieSecret is exactly as long as the edge requires.
+var testCookieSecret = []byte(strings.Repeat("k", MinCookieSecretBytes))
+
+func TestNewLoginChecksConfig(t *testing.T) {
+	valid := func() LoginConfig {
+		return LoginConfig{
+			ClientID: "vice", ClientSecret: "secret", CallbackURL: "https://cb.example.org/auth/callback",
+			StateSecret: []byte("state-key"), CookieSecret: testCookieSecret,
+			SessionTTL: time.Hour, UserSuffix: "@iplantcollaborative.org",
+		}
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*LoginConfig)
+		wantErr string
+	}{
+		{"valid", func(*LoginConfig) {}, ""},
+		{"no cookie secret", func(c *LoginConfig) { c.CookieSecret = nil }, "edge login needs: cookie secret"},
+		{"short cookie secret", func(c *LoginConfig) { c.CookieSecret = testCookieSecret[1:] },
+			"the edge cookie secret is 31 bytes but must be at least 32; generate one with `openssl rand -base64 32`"},
+		{"no session TTL", func(c *LoginConfig) { c.SessionTTL = 0 }, "the edge session TTL must be positive"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := valid()
+			tt.mutate(&cfg)
+			_, err := newLogin(oauth2.Endpoint{}, nil, cfg)
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("newLogin: %v", err)
+			case tt.wantErr != "" && (err == nil || err.Error() != tt.wantErr):
+				t.Errorf("newLogin error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
 }
 
 // testLogin is a Login whose token endpoint is never reached.
