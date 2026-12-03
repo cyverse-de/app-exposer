@@ -413,6 +413,10 @@ definitions:
       jobName:
         description: job.Name; required, non-empty
         type: string
+      kind:
+        allOf:
+        - $ref: '#/definitions/v1.AnalysisKind'
+        description: Kind is the kind of analysis; empty means AnalysisKindVICE.
       mountDataStore:
         description: |-
           MountDataStore is a preference: mount the Data Store into the analysis
@@ -947,6 +951,14 @@ definitions:
           Describes pod anti-affinity scheduling rules (e.g. avoid putting this pod in the same node, zone, etc. as some other pod(s)).
           +optional
     type: object
+  v1.AnalysisKind:
+    enum:
+    - vice
+    - agent
+    type: string
+    x-enum-varnames:
+    - AnalysisKindVICE
+    - AnalysisKindAgent
   v1.AppArmorProfile:
     properties:
       localhostProfile:
@@ -2128,6 +2140,11 @@ definitions:
         items:
           type: string
         type: array
+      digest:
+        description: |-
+          Digest pins the image, e.g. "sha256:…". Agents require it; vice-operator
+          ignores it.
+        type: string
       entryPoint:
         type: string
       image:

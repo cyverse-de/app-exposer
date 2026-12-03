@@ -15,7 +15,6 @@ import (
 	"github.com/cyverse-de/app-exposer/common"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/substrate-operator/cpustats"
-	"github.com/cyverse-de/app-exposer/substrate-operator/images"
 	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/labstack/echo/v4"
@@ -57,17 +56,12 @@ type Config struct {
 	IdleCPUPercent float64
 }
 
-// ImageResolver pins an image reference to a digest and reads its config;
-// images.Resolve in production.
-type ImageResolver func(ctx context.Context, ref string) (images.Image, error)
-
 // Deps are the Operator's collaborators.
 type Deps struct {
 	ATE     ateapi.ControlClient
 	Records *store.ConfigMaps
 	// Kube reads worker pod logs.
 	Kube     kubernetes.Interface
-	Resolve  ImageResolver
 	Cache    *state.Cache
 	Leader   *state.Leader
 	Activity *state.Activity
@@ -81,7 +75,6 @@ type Operator struct {
 	ate        ateapi.ControlClient
 	store      *store.ConfigMaps
 	kube       kubernetes.Interface
-	resolve    ImageResolver
 	cache      *state.Cache
 	leader     *state.Leader
 	activity   *state.Activity
@@ -103,7 +96,7 @@ type Operator struct {
 
 // New returns an Operator.
 func New(d Deps, cfg Config) (*Operator, error) {
-	if d.ATE == nil || d.Records == nil || d.Kube == nil || d.Resolve == nil || d.Cache == nil || d.Leader == nil || d.Activity == nil {
+	if d.ATE == nil || d.Records == nil || d.Kube == nil || d.Cache == nil || d.Leader == nil || d.Activity == nil {
 		return nil, errors.New("every operator dependency is required")
 	}
 	u, err := url.Parse(cfg.FrontendBaseURL)
@@ -132,7 +125,6 @@ func New(d Deps, cfg Config) (*Operator, error) {
 		ate:        d.ATE,
 		store:      d.Records,
 		kube:       d.Kube,
-		resolve:    d.Resolve,
 		cache:      d.Cache,
 		leader:     d.Leader,
 		activity:   d.Activity,
@@ -150,6 +142,7 @@ func (o *Operator) features() opapi.Features {
 		// Users move their own files, so the scheduler keeps analyses with
 		// inputs off this operator.
 		FileTransfers: false,
+		AnalysisKinds: []opapi.AnalysisKind{opapi.AnalysisKindAgent},
 	}
 }
 

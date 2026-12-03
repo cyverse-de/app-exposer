@@ -18,6 +18,10 @@ func TestNoFileTransfers(t *testing.T) {
 	path := "/analyses/" + string(spec.AnalysisID)
 	withInputs := testSpec("inputs-1")
 	withInputs.Inputs = []opapi.InputSpec{{IRODSPath: "/iplant/home/ipcdev/in.txt", Type: "fileinput"}}
+	vice := testSpec("vice-1")
+	vice.Kind = ""
+	noDigest := testSpec("no-digest-1")
+	noDigest.Container.Digest = ""
 
 	steps := []struct {
 		name   string
@@ -27,6 +31,8 @@ func TestNoFileTransfers(t *testing.T) {
 		want   int
 	}{
 		{"a launch with inputs is refused", http.MethodPost, "/analyses", withInputs, http.StatusUnprocessableEntity},
+		{"a vice analysis is refused", http.MethodPost, "/analyses", vice, http.StatusUnprocessableEntity},
+		{"an agent without a digest is refused", http.MethodPost, "/analyses", noDigest, http.StatusBadRequest},
 		{"a launch without inputs", http.MethodPost, "/analyses", spec, http.StatusCreated},
 		{"download-input-files", http.MethodPost, path + opapi.RouteDownloadInputFiles, nil, http.StatusNotImplemented},
 		{"save-output-files", http.MethodPost, path + opapi.RouteSaveOutputFiles, nil, http.StatusNotImplemented},

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -88,8 +87,12 @@ func TestLifecycle(t *testing.T) {
 		{"launch", http.MethodPost, "/analyses", spec, http.StatusCreated, func(t *testing.T) {
 			waitForState(t, ate, spec, ateapi.ActorState_ACTOR_STATE_RUNNING)
 			tmpl := ate.Template(atespace, naming.Template(string(spec.ExternalID)))
-			if got := tmpl.GetContainers()[0].GetImage(); got != "quay.io/jupyter/base-notebook:latest@sha256:"+strings.Repeat("0", 64) {
+			app := tmpl.GetContainers()[0]
+			if got := app.GetImage(); got != "quay.io/jupyter/base-notebook@"+testDigest {
 				t.Errorf("template image = %q", got)
+			}
+			if got := app.GetVolumeMounts()[0].GetMountPath(); got != "/home/jovyan" {
+				t.Errorf("working directory mounted at %q, want the spec's", got)
 			}
 		}},
 		{"relaunch is idempotent", http.MethodPost, "/analyses", spec, http.StatusCreated, nil},
@@ -186,7 +189,7 @@ func TestUnsyncedReads(t *testing.T) {
 	records := store.NewConfigMaps(kube, "substrate")
 	op, err := New(Deps{
 		ATE: atefake.New(testWorker()), Records: records, Kube: kube,
-		Resolve: fakeResolve, Cache: state.NewCache(), Leader: &state.Leader{}, Activity: state.NewActivity(records, time.Hour),
+		Cache: state.NewCache(), Leader: &state.Leader{}, Activity: state.NewActivity(records, time.Hour),
 	}, Config{
 		FrontendBaseURL:    "https://cyverse.run",
 		WorkerSelector:     workerLabels,

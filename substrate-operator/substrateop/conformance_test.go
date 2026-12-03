@@ -1,7 +1,6 @@
 package substrateop
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -9,7 +8,6 @@ import (
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorapi/v1/conformance"
 	"github.com/cyverse-de/app-exposer/substrate-operator/atefake"
-	"github.com/cyverse-de/app-exposer/substrate-operator/images"
 	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/labstack/echo/v4"
@@ -44,7 +42,7 @@ func newTestOperator(t *testing.T, ate *atefake.Control, observers ...state.Obse
 	kube := fake.NewClientset()
 	records := store.NewConfigMaps(kube, "substrate")
 	cache, leader := state.NewCache(), &state.Leader{}
-	deps := Deps{ATE: ate, Records: records, Kube: kube, Resolve: fakeResolve, Cache: cache, Leader: leader, Activity: state.NewActivity(records, time.Hour)}
+	deps := Deps{ATE: ate, Records: records, Kube: kube, Cache: cache, Leader: leader, Activity: state.NewActivity(records, time.Hour)}
 	op, err := New(deps, Config{
 		ClusterName:        "test",
 		UserSuffix:         "@example.org",
@@ -67,10 +65,7 @@ func newTestOperator(t *testing.T, ate *atefake.Control, observers ...state.Obse
 	return &testOperator{Operator: op, e: e, poller: poller, leader: leader}
 }
 
-// fakeResolve pins every image to the same digest without a registry.
-func fakeResolve(_ context.Context, ref string) (images.Image, error) {
-	return images.Image{Ref: ref + "@sha256:" + strings.Repeat("0", 64)}, nil
-}
+var testDigest = "sha256:" + strings.Repeat("0", 64)
 
 func testSpec(id opapi.AnalysisID) opapi.AnalysisSpec {
 	return opapi.AnalysisSpec{
@@ -82,7 +77,14 @@ func testSpec(id opapi.AnalysisID) opapi.AnalysisSpec {
 		AppName:     "jupyter",
 		UserID:      "user-1",
 		Submitter:   "alice",
-		Container:   opapi.ContainerSpec{Image: "quay.io/jupyter/base-notebook", Tag: "latest", Ports: []int{8888}},
+		Kind:        opapi.AnalysisKindAgent,
+		Container: opapi.ContainerSpec{
+			Image:      "quay.io/jupyter/base-notebook",
+			Tag:        "latest",
+			Digest:     testDigest,
+			WorkingDir: "/home/jovyan",
+			Ports:      []int{8888},
+		},
 	}
 }
 

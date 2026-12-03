@@ -21,6 +21,10 @@ func TestUnsupportedFeature(t *testing.T) {
 		{"inputs with mount requested and supported", AnalysisSpec{MountDataStore: true, Inputs: inputs}, noTransfers, ""},
 		{"inputs without mount and no transfers", AnalysisSpec{Inputs: inputs}, noTransfers, "fileTransfers"},
 		{"inputs with mount preferred but neither available", AnalysisSpec{MountDataStore: true, Inputs: inputs}, Features{}, "fileTransfers"},
+		{"vice on an operator that lists no kinds", AnalysisSpec{Kind: AnalysisKindVICE}, Features{}, ""},
+		{"agent on an operator that lists no kinds", AnalysisSpec{Kind: AnalysisKindAgent}, Features{}, "analysis kind agent"},
+		{"agent on an agent operator", AnalysisSpec{Kind: AnalysisKindAgent}, Features{AnalysisKinds: []AnalysisKind{AnalysisKindAgent}}, ""},
+		{"vice on an agent-only operator", AnalysisSpec{}, Features{AnalysisKinds: []AnalysisKind{AnalysisKindAgent}}, "analysis kind vice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

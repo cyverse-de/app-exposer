@@ -87,6 +87,7 @@ func (o *Operator) features() opapi.Features {
 		DataStoreMount: o.useCSIDriver,
 		FileTransfers:  true,
 		ImageCache:     true,
+		AnalysisKinds:  []opapi.AnalysisKind{opapi.AnalysisKindVICE},
 	}
 }
 
@@ -102,7 +103,7 @@ func (o *Operator) HandleLaunchV1(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	if f := spec.UnsupportedFeature(o.features()); f != "" {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "this operator does not support the "+f+" feature the analysis needs")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "this operator does not support "+f+", which the analysis needs")
 	}
 	if err := o.launchFromSpec(ctx, &spec); err != nil {
 		return err

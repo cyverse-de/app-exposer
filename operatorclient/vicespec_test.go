@@ -2,8 +2,10 @@ package operatorclient
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,6 +31,23 @@ func validVICESpec() VICESpec {
 	}
 }
 
+// agent makes a spec a valid agent before applying mutate.
+func agent(mutate func(*VICESpec)) func(*VICESpec) {
+	return func(s *VICESpec) {
+		s.Kind = opapi.AnalysisKindAgent
+		s.Container.Digest = "sha256:" + strings.Repeat("0", 64)
+		s.Container.WorkingDir = "/home/agent"
+		mutate(s)
+	}
+}
+
+// launchSpec is a valid spec for scheduler tests, with analysis ID "a-1".
+func launchSpec() *VICESpec {
+	s := validVICESpec()
+	s.AnalysisID = "a-1"
+	return &s
+}
+
 func TestVICESpecValidate(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -42,6 +61,19 @@ func TestVICESpecValidate(t *testing.T) {
 		{name: "missing submitter", mutate: func(s *VICESpec) { s.Submitter = "" }, wantErr: "submitter is required"},
 		{name: "missing image", mutate: func(s *VICESpec) { s.Container.Image = "" }, wantErr: "container image is required"},
 		{name: "no ports", mutate: func(s *VICESpec) { s.Container.Ports = nil }, wantErr: "container must expose at least one port"},
+		{name: "vice ignores the digest", mutate: func(s *VICESpec) { s.Container.Digest = "not-a-digest" }},
+		{name: "unknown kind", mutate: func(s *VICESpec) { s.Kind = "batch" }, wantErr: `unknown analysis kind "batch"`},
+		{name: "valid agent", mutate: agent(func(*VICESpec) {})},
+		{name: "agent without a digest", mutate: agent(func(s *VICESpec) { s.Container.Digest = "" }),
+			wantErr: `an agent's container.digest must be a sha256 digest, not ""`},
+		{name: "agent with a tag for a digest", mutate: agent(func(s *VICESpec) { s.Container.Digest = "latest" }),
+			wantErr: `an agent's container.digest must be a sha256 digest, not "latest"`},
+		{name: "agent without a working directory", mutate: agent(func(s *VICESpec) { s.Container.WorkingDir = "" }),
+			wantErr: `an agent's container.workingDir must be an absolute path other than /, not ""`},
+		{name: "agent with a relative working directory", mutate: agent(func(s *VICESpec) { s.Container.WorkingDir = "work" }),
+			wantErr: `an agent's container.workingDir must be an absolute path other than /, not "work"`},
+		{name: "agent working in /", mutate: agent(func(s *VICESpec) { s.Container.WorkingDir = "//" }),
+			wantErr: `an agent's container.workingDir must be an absolute path other than /, not "//"`},
 	}
 
 	for _, tt := range tests {

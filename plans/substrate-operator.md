@@ -1,8 +1,9 @@
 # substrate-operator
 
-substrate-operator runs VICE analyses as [Agent Substrate](https://ate.dev)
-actors. It implements the [operator API v1](operator-api-v1.md), so
-app-exposer schedules onto it like any other operator. What it adds over
+substrate-operator runs agents, analyses of kind `agent`, as
+[Agent Substrate](https://ate.dev) actors. It implements the
+[operator API v1](operator-api-v1.md), so app-exposer schedules onto it like
+any other operator, sending it only agents (see [Agents](#agents)). What it adds over
 vice-operator:
 - **Suspend and resume.** An idle analysis is checkpointed (memory and
   working directory) and uses no compute until the user comes back.
@@ -66,8 +67,8 @@ workloads compress better, and a real object store is slower.
   two such workers on one node each claim all of it. Production pools need
   explicit worker sizes, or capacity is overcounted.
 - **Images must be pinned by digest.** CreateActorTemplate rejects a tag
-  ("changing the image invalidates snapshots"), so the operator resolves
-  `image:tag` to a digest at launch.
+  ("changing the image invalidates snapshots"), so an agent's spec carries
+  the digest (see [Agents](#agents)).
 - **Containers have no working-dir or run-as-UID setting.** atelet starts the
   process in the image's `WORKDIR`, or `/` without one
   (`cmd/atelet/oci.go`), and `spec.container.uid` can't be honored; the
@@ -118,7 +119,6 @@ Packages, all under `substrate-operator/` (paths relative to it):
 | `atefake`            | An in-memory `ateapi.ControlClient` for tests
 | `naming`             | Atespace, template and actor names from analysis identity
 | `store`              | The per-analysis record, one ConfigMap each
-| `images`             | Pinning image tags to digests
 | `state`              | The actor poller, the analysis cache, the Lease-elected status publisher
 | `edge`               | The edge proxy, loading page, activity tracking, idle suspend (phase 3)
 
@@ -222,8 +222,8 @@ router configuration, and with RStudio, before relying on it.
 | User               | Atespace `u-<first 20 hex of sha256(userID)>`; created on first launch, never deleted by the operator
 | Analysis           | Actor named `a-<externalID>` in the user's atespace
 | `AnalysisSpec`     | ActorTemplate `t-<externalID>`, one per analysis, golden snapshot disabled
-| `spec.container`   | The `app` container; `image:tag` pinned to a digest at launch (`images.Resolve`)
-| Working directory  | A `durable_dir` volume at `spec.container.workingDir`, else the image's `WORKDIR`
+| `spec.container`   | The `app` container, running `image@digest`
+| Working directory  | A `durable_dir` volume at `spec.container.workingDir`, which must be the image's `WORKDIR`
 | Inputs and outputs | None; users move their own files (see [Files](#files))
 | `spec.resources`   | `resources.limits`, clamped to the worker pool's per-worker size
 | `spec.gpu`         | Rejected with 422 (`features.gpu` is false)
@@ -234,10 +234,33 @@ template once at creation, holding a worker, for no gain: each template has
 exactly one actor.
 
 Substrate creates the durable dir, so nothing has to prepare the working
-directory. An app whose spec names a working directory other than its
-image's `WORKDIR` still starts in the `WORKDIR`, outside its durable dir; the
-operator logs a warning at launch. If that turns up in practice, a small
-wrapper that changes directory and execs the entrypoint fixes it.
+directory.
+
+### Agents
+
+The spec's `kind` says what an analysis is: `vice` (the default when empty)
+or `agent`. Each operator lists the kinds it runs in `features.analysisKinds`
+(vice-operator `vice`, substrate-operator `agent`; an operator without the
+list runs `vice` only), and app-exposer's scheduler sends an analysis only to
+operators that run its kind. `AnalysisSpec.Validate`, called by app-exposer
+before scheduling and by every operator at launch, requires of an agent:
+- `container.digest`, a `sha256:` digest. The operator runs `image@digest`
+  and never reads a registry, so it needs no registry credentials.
+  vice-operator ignores the field.
+- `container.workingDir`, an absolute path other than `/`. Substrate starts
+  the app in its image's `WORKDIR` and can't change that, so the operator
+  mounts the durable working directory at this path and relies on it being
+  the image's `WORKDIR`.
+
+Outside these repos, and not yet done:
+- **Integration** must check that an agent image's `WORKDIR` matches the
+  working directory recorded for it, and that the image leaves that
+  directory empty, since the durable dir hides whatever the image put there.
+  The operator can't check either; a mismatch starts the app outside its
+  durable dir, silently.
+- **The DE** has to record an app's kind and its image's digest. Until it
+  does, app-exposer builds every spec as `vice` with no digest, and agents
+  can only be launched through the operator API directly.
 
 Substrate has no init containers either; with no inputs to stage, nothing
 needs one.
@@ -544,7 +567,7 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
 ## Implementation phases
 
 1. **Skeleton and core lifecycle — done (2026-12-02).** The nested module;
-   `ate`, `atefake`, `naming`, `store`, `images`; `/v1/info`, capacity,
+   `ate`, `atefake`, `naming`, `store`, `images` (since removed); `/v1/info`, capacity,
    launch, list, get, delete, suspend, resume, url-ready, permissions and
    instances. Conformance passes over the fake, and a JupyterLab launch,
    suspend, resume and delete worked against the local k0s Substrate. Logs,

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -299,16 +300,59 @@ func TestClientInfoCachesLegacyAndRetriesErrors(t *testing.T) {
 
 func TestSchedulerV1FeatureGating(t *testing.T) {
 	gpuSpec := func() *VICESpec {
-		return &VICESpec{SpecVersion: CurrentVICESpecVersion, AnalysisID: "a-1", GPU: &GPUSpec{Count: 1}}
+		s := launchSpec()
+		s.GPU = &GPUSpec{Count: 1}
+		return s
 	}
+	agentSpec := func(mutate func(*VICESpec)) *VICESpec {
+		s := launchSpec()
+		s.Kind = opapi.AnalysisKindAgent
+		s.Container.Digest = "sha256:" + strings.Repeat("a", 64)
+		s.Container.WorkingDir = "/home/agent"
+		mutate(s)
+		return s
+	}
+	agentInfo := substrateInfo()
+	agentInfo.Features.AnalysisKinds = []opapi.AnalysisKind{opapi.AnalysisKindAgent}
 	tests := []struct {
-		name       string
-		infos      []*opapi.Info // nil entry = legacy operator
-		spec       *VICESpec
-		wantName   string
-		wantBundle bool
-		wantErr    error
+		name        string
+		infos       []*opapi.Info // nil entry = legacy operator
+		spec        *VICESpec
+		wantName    string
+		wantBundle  bool
+		wantErr     error
+		wantErrText string
 	}{
+		{
+			name:     "an agent skips vice and legacy operators",
+			infos:    []*opapi.Info{new(viceInfo(opapi.Features{FileTransfers: true})), nil, &agentInfo},
+			spec:     agentSpec(func(*VICESpec) {}),
+			wantName: "op-2",
+		},
+		{
+			name:    "an agent with no operator that runs agents",
+			infos:   []*opapi.Info{new(viceInfo(opapi.Features{FileTransfers: true})), nil},
+			spec:    agentSpec(func(*VICESpec) {}),
+			wantErr: ErrNoCapableOperator,
+		},
+		{
+			name:    "a vice analysis skips an agent-only operator",
+			infos:   []*opapi.Info{&agentInfo},
+			spec:    launchSpec(),
+			wantErr: ErrNoCapableOperator,
+		},
+		{
+			name:        "an agent without a digest is refused before any operator",
+			infos:       []*opapi.Info{&agentInfo},
+			spec:        agentSpec(func(s *VICESpec) { s.Container.Digest = "" }),
+			wantErrText: "container.digest",
+		},
+		{
+			name:        "an agent whose working directory is /",
+			infos:       []*opapi.Info{&agentInfo},
+			spec:        agentSpec(func(s *VICESpec) { s.Container.WorkingDir = "/" }),
+			wantErrText: "container.workingDir",
+		},
 		{
 			name:     "gpu analysis skips a v1 operator without gpu",
 			infos:    []*opapi.Info{new(substrateInfo()), nil},
@@ -334,7 +378,7 @@ func TestSchedulerV1FeatureGating(t *testing.T) {
 				i.SpecVersions = nil
 				return &i
 			}()},
-			spec:       &VICESpec{SpecVersion: CurrentVICESpecVersion, AnalysisID: "a-1"},
+			spec:       launchSpec(),
 			wantName:   "op-0",
 			wantBundle: true,
 		},
@@ -345,7 +389,7 @@ func TestSchedulerV1FeatureGating(t *testing.T) {
 				i.SpecVersions = []int{99}
 				return &i
 			}()},
-			spec:    &VICESpec{SpecVersion: CurrentVICESpecVersion, AnalysisID: "a-1"},
+			spec:    launchSpec(),
 			wantErr: ErrNoCapableOperator,
 		},
 	}
@@ -374,6 +418,10 @@ func TestSchedulerV1FeatureGating(t *testing.T) {
 			assert.Equal(t, tt.wantBundle, bundleBuilt, "legacy bundle built")
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			if tt.wantErrText != "" {
+				require.ErrorContains(t, err, tt.wantErrText)
 				return
 			}
 			require.NoError(t, err)

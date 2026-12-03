@@ -69,7 +69,7 @@ func TestSchedulerLaunchAnalysisSpecRouting(t *testing.T) {
 
 			scheduler := schedulerWithConfigs(t, []OperatorConfig{{Name: "op-0", URL: srv.server.URL}})
 
-			spec := &VICESpec{SpecVersion: CurrentVICESpecVersion, AnalysisID: "a-1"}
+			spec := launchSpec()
 			var bundleBuilt bool
 			legacyBundle := func() (*AnalysisBundle, error) {
 				bundleBuilt = true
@@ -108,7 +108,7 @@ func TestSchedulerLaunchAnalysisSpecMixedFleet(t *testing.T) {
 		{Name: "legacy", URL: legacy.server.URL},
 	})
 
-	spec := &VICESpec{SpecVersion: CurrentVICESpecVersion, AnalysisID: "a-1"}
+	spec := launchSpec()
 	_, name, err := scheduler.LaunchAnalysisSpec(context.Background(), spec, func() (*AnalysisBundle, error) {
 		return nil, fmt.Errorf("should not build bundle when spec-aware operator is available")
 	})

@@ -36,6 +36,17 @@ type Features struct {
 	FileTransfers bool `json:"fileTransfers"`
 	// ImageCache: the /v1/image-cache routes work.
 	ImageCache bool `json:"imageCache"`
+	// AnalysisKinds lists the kinds of analysis the operator runs; empty
+	// means vice only, as for operators that predate the field.
+	AnalysisKinds []AnalysisKind `json:"analysisKinds,omitempty"`
+}
+
+// SupportsKind reports whether the operator runs analyses of kind k.
+func (f Features) SupportsKind(k AnalysisKind) bool {
+	if len(f.AnalysisKinds) == 0 {
+		return k == AnalysisKindVICE
+	}
+	return slices.Contains(f.AnalysisKinds, k)
 }
 
 // Capacity is the response body of GET /v1/capacity. AvailableSlots is

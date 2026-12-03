@@ -2,6 +2,8 @@ package v1
 
 import (
 	"fmt"
+	"path"
+	"regexp"
 
 	"github.com/cyverse-de/app-exposer/constants"
 )
@@ -20,6 +22,22 @@ type (
 // whenever AnalysisSpec changes in a way an older operator could not
 // faithfully build; purely additive optional fields do not need a bump.
 const CurrentSpecVersion = 1
+
+// AnalysisKind says what an analysis is, which decides the operators that can
+// run it and the rules its spec must follow.
+type AnalysisKind string
+
+const (
+	// AnalysisKindVICE is an interactive web app; the kind of a spec that
+	// names none.
+	AnalysisKindVICE AnalysisKind = "vice"
+	// AnalysisKindAgent is an agent, run by substrate-operator. Its image must
+	// be pinned by digest and its spec must name the image's WORKDIR.
+	AnalysisKindAgent AnalysisKind = "agent"
+)
+
+// digestPattern matches an image digest in the form registries report.
+var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // Canonical GPU vendor identifiers. These are the vendor-neutral names the
 // scheduler matches on and that GPUSpec.Vendor carries; each operator maps them
@@ -84,6 +102,9 @@ type AnalysisSpec struct {
 	// FileMetadata is applied to uploaded output files.
 	FileMetadata []MetadataAVU `json:"fileMetadata,omitempty"`
 
+	// Kind is the kind of analysis; empty means AnalysisKindVICE.
+	Kind AnalysisKind `json:"kind,omitempty"`
+
 	// Suspend configures automatic suspension. Nil means the operator's
 	// default; operators whose Features.Suspend is false ignore it.
 	Suspend *SuspendSpec `json:"suspend,omitempty"`
@@ -99,13 +120,16 @@ type AnalysisSpec struct {
 // output of model.Step.Arguments() (executable plus sorted parameters), so
 // operators never re-derive DE argument semantics.
 type ContainerSpec struct {
-	Image      string   `json:"image"`
-	Tag        string   `json:"tag"`
-	UID        int      `json:"uid"`
-	Ports      []int    `json:"ports,omitempty"`
-	EntryPoint string   `json:"entryPoint,omitempty"`
-	WorkingDir string   `json:"workingDir,omitempty"` // empty means use the image's WORKDIR
-	Arguments  []string `json:"arguments,omitempty"`
+	Image      string `json:"image"`
+	Tag        string `json:"tag"`
+	UID        int    `json:"uid"`
+	Ports      []int  `json:"ports,omitempty"`
+	EntryPoint string `json:"entryPoint,omitempty"`
+	WorkingDir string `json:"workingDir,omitempty"` // empty means use the image's WORKDIR
+	// Digest pins the image, e.g. "sha256:…". Agents require it; vice-operator
+	// ignores it.
+	Digest    string   `json:"digest,omitempty"`
+	Arguments []string `json:"arguments,omitempty"`
 }
 
 // ResourceSpec carries the analysis's raw resource asks. Unlike the rest of
@@ -177,6 +201,36 @@ func (s *AnalysisSpec) Validate() error {
 	if s.Suspend != nil && s.Suspend.IdleTimeoutSeconds < 0 {
 		return fmt.Errorf("suspend.idleTimeoutSeconds must not be negative")
 	}
+	switch s.AnalysisKind() {
+	case AnalysisKindVICE:
+		return nil
+	case AnalysisKindAgent:
+		return s.validateAgent()
+	default:
+		return fmt.Errorf("unknown analysis kind %q", s.Kind)
+	}
+}
+
+// AnalysisKind is the spec's kind, defaulting to AnalysisKindVICE.
+func (s *AnalysisSpec) AnalysisKind() AnalysisKind {
+	if s.Kind == "" {
+		return AnalysisKindVICE
+	}
+	return s.Kind
+}
+
+// validateAgent checks what an agent's operator relies on without reading
+// the image: the digest it runs, and its WORKDIR, where its durable working
+// directory is mounted. That the directory matches the image is checked when
+// the image is integrated.
+func (s *AnalysisSpec) validateAgent() error {
+	if !digestPattern.MatchString(s.Container.Digest) {
+		return fmt.Errorf("an agent's container.digest must be a sha256 digest, not %q", s.Container.Digest)
+	}
+	dir := s.Container.WorkingDir
+	if !path.IsAbs(dir) || path.Clean(dir) == "/" {
+		return fmt.Errorf("an agent's container.workingDir must be an absolute path other than /, not %q", dir)
+	}
 	return nil
 }
 
@@ -205,6 +259,9 @@ func (s *AnalysisSpec) RequestedGPUModels() []string {
 // f does not provide, or "" when f can run the spec. Operators use it to
 // reject a launch with 422, and the scheduler uses it to skip operators.
 func (s *AnalysisSpec) UnsupportedFeature(f Features) string {
+	if k := s.AnalysisKind(); !f.SupportsKind(k) {
+		return "analysis kind " + string(k)
+	}
 	if s.GPU != nil && !f.GPU {
 		return "gpu"
 	}

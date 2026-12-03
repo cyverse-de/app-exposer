@@ -1535,6 +1535,14 @@ const docTemplateoperator = `{
                     "description": "job.Name; required, non-empty",
                     "type": "string"
                 },
+                "kind": {
+                    "description": "Kind is the kind of analysis; empty means AnalysisKindVICE.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/v1.AnalysisKind"
+                        }
+                    ]
+                },
                 "mountDataStore": {
                     "description": "MountDataStore is a preference: mount the Data Store into the analysis\nwhen the operator supports it (Features.DataStoreMount), otherwise stage\ninputs and outputs with file transfers.",
                     "type": "boolean"
@@ -2094,6 +2102,17 @@ const docTemplateoperator = `{
                     ]
                 }
             }
+        },
+        "v1.AnalysisKind": {
+            "type": "string",
+            "enum": [
+                "vice",
+                "agent"
+            ],
+            "x-enum-varnames": [
+                "AnalysisKindVICE",
+                "AnalysisKindAgent"
+            ]
         },
         "v1.AppArmorProfile": {
             "type": "object",
@@ -2997,6 +3016,10 @@ const docTemplateoperator = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "digest": {
+                    "description": "Digest pins the image, e.g. \"sha256:…\". Agents require it; vice-operator\nignores it.",
+                    "type": "string"
                 },
                 "entryPoint": {
                     "type": "string"

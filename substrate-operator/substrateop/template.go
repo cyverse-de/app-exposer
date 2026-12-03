@@ -3,11 +3,9 @@ package substrateop
 import (
 	"cmp"
 	"maps"
-	"path"
 	"slices"
 
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
-	"github.com/cyverse-de/app-exposer/substrate-operator/images"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 )
@@ -15,9 +13,6 @@ import (
 const (
 	appContainerName = "app"
 	workVolumeName   = "work"
-	// defaultWorkingDir holds the durable working directory when neither the
-	// app nor its image names one. The app then starts in "/", outside it.
-	defaultWorkingDir = "/de-app-work"
 	// wakeupPath matches vice-operator's readiness check.
 	wakeupPath = "/"
 )
@@ -36,53 +31,31 @@ func (o *Operator) grantedResources(r opapi.ResourceSpec) opapi.GrantedResources
 	}
 }
 
-// imageRef is the spec's image as a reference, before pinning.
+// imageRef is the spec's image pinned by its digest. Substrate requires
+// pinned images, since changing an image invalidates an actor's snapshots;
+// the tag is informational once the digest is set.
 func imageRef(spec *opapi.AnalysisSpec) string {
-	if spec.Container.Tag == "" {
-		return spec.Container.Image
-	}
-	return spec.Container.Image + ":" + spec.Container.Tag
+	return spec.Container.Image + "@" + spec.Container.Digest
 }
 
-// workingDir is where the analysis's durable working directory is mounted.
-// Substrate containers have no working-dir setting and start in the image's
-// WORKDIR, so an app whose spec names a different directory starts outside
-// its durable one.
-func workingDir(spec *opapi.AnalysisSpec, image images.Image) string {
-	// The volume would hide the whole image if mounted at "/".
-	notRoot := func(d string) string {
-		if path.Clean(d) == "/" {
-			return ""
-		}
-		return d
-	}
-	dir := cmp.Or(notRoot(spec.Container.WorkingDir), notRoot(image.WorkingDir), defaultWorkingDir)
-	if start := cmp.Or(image.WorkingDir, "/"); dir != start {
-		logf := log.Infof
-		if spec.Container.WorkingDir != "" {
-			logf = log.Warnf
-		}
-		logf("analysis %s starts in %q, outside its working directory %q, because Substrate always starts an app in its image's WORKDIR", spec.AnalysisID, start, dir)
-	}
-	return dir
-}
-
-// actorTemplate builds the analysis's template from a resolved image. Each
-// analysis gets its own, because templates are immutable and take no
-// per-actor settings.
-func (o *Operator) actorTemplate(spec *opapi.AnalysisSpec, r *store.Record, image images.Image) *ateapi.ActorTemplate {
+// actorTemplate builds the analysis's template. Each analysis gets its own,
+// because templates are immutable and take no per-actor settings.
+func (o *Operator) actorTemplate(spec *opapi.AnalysisSpec, r *store.Record) *ateapi.ActorTemplate {
 	app := &ateapi.Container{
 		Name:  appContainerName,
-		Image: image.Ref,
+		Image: imageRef(spec),
 		Args:  spec.Container.Arguments,
 		Env:   o.env(spec, r),
 		WakeupProbe: &ateapi.WakeupProbe{HttpGet: &ateapi.HttpGetAction{
 			Path: wakeupPath,
 			Port: int32(spec.Container.Ports[0]),
 		}},
+		// Substrate starts the app in its image's WORKDIR and has no setting
+		// to change that; a valid agent spec names that directory, so the
+		// durable working directory is where the app starts.
 		VolumeMounts: []*ateapi.VolumeMount{{
 			Name:      workVolumeName,
-			MountPath: workingDir(spec, image),
+			MountPath: spec.Container.WorkingDir,
 		}},
 	}
 	if spec.Container.EntryPoint != "" {

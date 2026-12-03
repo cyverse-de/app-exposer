@@ -196,6 +196,11 @@ func (s *Scheduler) LaunchAnalysis(ctx context.Context, bundle *AnalysisBundle) 
 // it. GPU vendor/model matching reads the spec directly rather than parsing a
 // built Deployment.
 func (s *Scheduler) LaunchAnalysisSpec(ctx context.Context, spec *VICESpec, legacyBundle func() (*AnalysisBundle, error)) (uuid.UUID, string, error) {
+	// Operators check too, but a spec that can't run anywhere shouldn't be
+	// offered to each in turn.
+	if err := spec.Validate(); err != nil {
+		return uuid.Nil, "", fmt.Errorf("analysis %s has an invalid spec: %w", spec.AnalysisID, err)
+	}
 	return s.launchOnFirstCapable(ctx, spec.AnalysisID, spec.RequestedGPUVendor(), spec.RequestedGPUModels(), spec,
 		func(ctx context.Context, op *Client, capResp *CapacityResponse) error {
 			info, err := op.Info(ctx)
@@ -387,8 +392,9 @@ func (s *Scheduler) launchOnFirstCapable(
 	return uuid.Nil, "", ErrAllOperatorsExhausted
 }
 
-// unsupportedBy names what a v1 operator is missing to run spec ("" when it
-// can, or when it is a legacy operator with no feature list). vice-operator
+// unsupportedBy names what an operator is missing to run spec, or "" when it
+// can. A legacy operator, with no feature list, runs vice analyses only, and
+// is otherwise assumed capable. vice-operator
 // still accepts legacy bundles, so a missing spec version only disqualifies
 // other kinds; that keeps vice-operator's --disable-spec-launch rollback
 // working. Capacity has already resolved the operator's info, so the lookup
@@ -396,6 +402,9 @@ func (s *Scheduler) launchOnFirstCapable(
 func unsupportedBy(ctx context.Context, op *Client, spec *VICESpec) string {
 	info, err := op.Info(ctx)
 	if err != nil || info == nil {
+		if k := spec.AnalysisKind(); !(opapi.Features{}).SupportsKind(k) {
+			return "analysis kind " + string(k)
+		}
 		return ""
 	}
 	if !info.SupportsSpecVersion(spec.SpecVersion) && info.OperatorKind != opapi.OperatorKindVICE {

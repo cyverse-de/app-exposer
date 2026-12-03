@@ -39,7 +39,7 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, fmt.Sprintf("spec version %d is not supported", spec.SpecVersion))
 	}
 	if f := spec.UnsupportedFeature(o.features()); f != "" {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "this operator does not support the "+f+" feature the analysis needs")
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "this operator does not support "+f+", which the analysis needs")
 	}
 	if err := o.requireSynced(); err != nil {
 		return err
@@ -56,18 +56,13 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	image, err := o.resolve(ctx, imageRef(&spec))
-	if err != nil {
-		log.Warnf("launch of analysis %s: %v", spec.AnalysisID, err)
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "the analysis image could not be resolved to a digest")
-	}
 	if err := ignoreExists(o.ate.CreateAtespace(ctx, &ateapi.CreateAtespaceRequest{
 		Atespace: &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: rec.Atespace}},
 	})); err != nil {
 		return ateError(err, "creating the user's atespace")
 	}
 	if err := ignoreExists(o.ate.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{
-		ActorTemplate: o.actorTemplate(&spec, rec, image),
+		ActorTemplate: o.actorTemplate(&spec, rec),
 	})); err != nil {
 		return ateError(err, "creating the actor template")
 	}

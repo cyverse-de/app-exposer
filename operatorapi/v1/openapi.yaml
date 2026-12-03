@@ -450,6 +450,10 @@ components:
         dataStoreMount: { type: boolean }
         fileTransfers: { type: boolean }
         imageCache: { type: boolean }
+        analysisKinds:
+          type: array
+          description: The kinds of analysis the operator runs; absent or empty means vice only.
+          items: { $ref: "#/components/schemas/AnalysisKind" }
 
     Capacity:
       type: object
@@ -502,6 +506,7 @@ components:
         fileMetadata:
           type: array
           items: { $ref: "#/components/schemas/MetadataAVU" }
+        kind: { $ref: "#/components/schemas/AnalysisKind" }
         suspend: { $ref: "#/components/schemas/SuspendSpec" }
         allowHTTPEgress:
           type: boolean
@@ -522,7 +527,13 @@ components:
           minItems: 1
           items: { type: integer }
         entryPoint: { type: string }
-        workingDir: { type: string }
+        workingDir:
+          type: string
+          description: Required for agents, as an absolute path other than /; it must be the image's WORKDIR.
+        digest:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: Pins the image. Required for agents; vice-operator ignores it.
         arguments:
           type: array
           items: { type: string }
@@ -561,6 +572,11 @@ components:
         attribute: { type: string }
         value: { type: string }
         unit: { type: string }
+
+    AnalysisKind:
+      type: string
+      enum: [vice, agent]
+      description: What the analysis is; absent means vice.
 
     SuspendSpec:
       type: object

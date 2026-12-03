@@ -56,8 +56,9 @@ vice-operator.
 | `suspend`        | `/suspend` and `/resume` work, and the operator can idle-suspend | false           | true
 | `gpu`            | GPU requests can be scheduled                                    | when configured | false
 | `dataStoreMount` | The Data Store can be mounted into the analysis (CSI)            | when configured | false
-| `fileTransfers`  | Inputs and outputs can be staged by transfer                     | true            | true
+| `fileTransfers`  | Inputs and outputs can be staged by transfer                     | true            | false
 | `imageCache`     | The `/image-cache` routes work                                   | true            | false
+| `analysisKinds`  | The spec kinds the operator runs; absent means `vice` only       | `vice`          | `agent`
 
 The app-exposer client probes `/v1/info` lazily, the first time a `Client` is
 used.
@@ -74,6 +75,11 @@ reports a gap, or when the operator doesn't list the spec's version. If no
 operator is left, the launch fails with `ErrNoCapableOperator`. That closes a
 gap in the legacy GPU check, which counted an operator advertising no GPU
 vendor as compatible. Legacy operators keep the old vendor and model checks.
+
+A spec's `kind` (`vice` when empty, or `agent`) must be in the operator's
+`analysisKinds`; a legacy operator runs `vice` only. The scheduler validates a
+spec before offering it to any operator, so an agent without a digest or a
+proper working directory fails at once (see the substrate-operator plan).
 
 `mountDataStore` in a spec is a preference. An operator without
 `dataStoreMount` stages files instead. A spec with inputs is rejected only when
