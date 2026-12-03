@@ -156,8 +156,9 @@ func TestEdgeProxiedRequest(t *testing.T) {
 	te.add("a", ateapi.ActorState_ACTOR_STATE_RUNNING, 0)
 
 	r := fetch("a.cyverse.run", "/api/kernels?x=1")
-	r.AddCookie(sessionFor(t, login, "alice", false))
-	r.AddCookie(&http.Cookie{Name: "_xsrf", Value: "app-cookie"})
+	// Values Go's cookie parser would drop or quote must reach the app as sent.
+	appCookies := `_xsrf=app-cookie; prefs={"theme":"dark"}; sp=a b`
+	r.Header.Set("Cookie", sessionFor(t, login, "alice", false).String()+"; "+appCookies+"; "+stateCookie+"=s1")
 	rec := httptest.NewRecorder()
 	te.server.ServeHTTP(rec, r)
 	if rec.Code != http.StatusOK || len(te.upstream) != 1 {
@@ -173,31 +174,41 @@ func TestEdgeProxiedRequest(t *testing.T) {
 	if _, err := up.Cookie(sessionCookie); err == nil {
 		t.Error("the session cookie reached the app")
 	}
-	if c, err := up.Cookie("_xsrf"); err != nil || c.Value != "app-cookie" {
-		t.Errorf("the app's own cookie didn't reach it: %v", err)
+	if got := up.Header.Get("Cookie"); got != appCookies {
+		t.Errorf("the app got cookies %q, want %q", got, appCookies)
 	}
 }
 
 func TestEdgeAccess(t *testing.T) {
 	login := testLogin(t, "https://login.cyverse.run/auth/callback")
+	const page = "/lab?reset"
+	// An app finishing its own OAuth flow on its analysis host.
+	const appCallback = "/oauth/callback?code=gh-code&state=gh-state"
 	tests := []struct {
 		name     string
 		cookie   *http.Cookie
 		method   string
+		path     string
+		navigate bool
 		wantCode int
 	}{
-		{"no session redirects to Keycloak", nil, http.MethodGet, http.StatusFound},
-		{"no session on a POST", nil, http.MethodPost, http.StatusUnauthorized},
-		{"allowed user", sessionFor(t, login, "alice", false), http.MethodGet, http.StatusOK},
-		{"other user", sessionFor(t, login, "mallory", false), http.MethodGet, http.StatusForbidden},
-		{"admin", sessionFor(t, login, "root", true), http.MethodGet, http.StatusOK},
-		{"forged session", &http.Cookie{Name: sessionCookie, Value: "eyJ1IjoiYWxpY2UifQ.forged"}, http.MethodGet, http.StatusFound},
+		{"no session redirects to Keycloak", nil, http.MethodGet, page, true, http.StatusFound},
+		{"no session on a background request", nil, http.MethodGet, page, false, http.StatusUnauthorized},
+		{"no session on a POST", nil, http.MethodPost, page, false, http.StatusUnauthorized},
+		{"allowed user", sessionFor(t, login, "alice", false), http.MethodGet, page, true, http.StatusOK},
+		{"other user", sessionFor(t, login, "mallory", false), http.MethodGet, page, true, http.StatusForbidden},
+		{"admin", sessionFor(t, login, "root", true), http.MethodGet, page, true, http.StatusOK},
+		{"forged session", &http.Cookie{Name: sessionCookie, Value: "eyJ1IjoiYWxpY2UifQ.forged"}, http.MethodGet, page, true, http.StatusFound},
+		{"the app's own OAuth callback reaches it", sessionFor(t, login, "alice", false), http.MethodGet, appCallback, true, http.StatusOK},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			te := newTestEdge(t, login)
 			te.add("a", ateapi.ActorState_ACTOR_STATE_RUNNING, 0)
-			r := httptest.NewRequest(tt.method, "http://a.cyverse.run/lab?reset", nil)
+			r := httptest.NewRequest(tt.method, "http://a.cyverse.run"+tt.path, nil)
+			if tt.navigate {
+				r.Header.Set("Sec-Fetch-Mode", "navigate")
+			}
 			if tt.cookie != nil {
 				r.AddCookie(tt.cookie)
 			}

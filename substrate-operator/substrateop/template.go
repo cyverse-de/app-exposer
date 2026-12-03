@@ -3,6 +3,7 @@ package substrateop
 import (
 	"cmp"
 	"maps"
+	"path"
 	"slices"
 
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
@@ -48,9 +49,20 @@ func imageRef(spec *opapi.AnalysisSpec) string {
 // WORKDIR, so an app whose spec names a different directory starts outside
 // its durable one.
 func workingDir(spec *opapi.AnalysisSpec, image images.Image) string {
-	dir := cmp.Or(spec.Container.WorkingDir, image.WorkingDir, defaultWorkingDir)
-	if dir != cmp.Or(image.WorkingDir, "/") {
-		log.Warnf("analysis %s starts in %q, outside its working directory %q, because Substrate always starts an app in its image's WORKDIR", spec.AnalysisID, cmp.Or(image.WorkingDir, "/"), dir)
+	// The volume would hide the whole image if mounted at "/".
+	notRoot := func(d string) string {
+		if path.Clean(d) == "/" {
+			return ""
+		}
+		return d
+	}
+	dir := cmp.Or(notRoot(spec.Container.WorkingDir), notRoot(image.WorkingDir), defaultWorkingDir)
+	if start := cmp.Or(image.WorkingDir, "/"); dir != start {
+		logf := log.Infof
+		if spec.Container.WorkingDir != "" {
+			logf = log.Warnf
+		}
+		logf("analysis %s starts in %q, outside its working directory %q, because Substrate always starts an app in its image's WORKDIR", spec.AnalysisID, start, dir)
 	}
 	return dir
 }

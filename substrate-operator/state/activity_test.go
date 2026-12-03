@@ -53,6 +53,13 @@ func TestActivity(t *testing.T) {
 	if got := a.Last(entry()); !got.Equal(later) {
 		t.Errorf("Last = %v, want the record's %v", got, later)
 	}
+	// This replica's older traffic isn't written over it.
+	a.flushInterval = 0
+	a.Touch("a1")
+	a.Observe(ctx, []Entry{entry()})
+	if got := entry().Record.LastActivity; !got.Equal(later) {
+		t.Errorf("record's LastActivity = %v after an older local flush, want %v", got, later)
+	}
 
 	// An analysis that's gone is forgotten.
 	a.Observe(ctx, nil)

@@ -17,6 +17,8 @@ func TestWorkingDir(t *testing.T) {
 		{"image's WORKDIR", "", "/home/jovyan", "/home/jovyan"},
 		{"spec's directory wins", "/home/rstudio", "/home/jovyan", "/home/rstudio"},
 		{"neither names one", "", "", defaultWorkingDir},
+		{"an image WORKDIR of / is ignored", "", "/", defaultWorkingDir},
+		{"a spec directory of / is ignored", "/", "/home/jovyan", "/home/jovyan"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -71,6 +71,17 @@ func TestLastActivity(t *testing.T) {
 		t.Errorf("LastActivity after Put = %v, want %v", got.LastActivity, at)
 	}
 
+	// Nor does rewriting it from a stale or fresh copy move it back.
+	if err := s.Put(ctx, &Record{AnalysisID: "a1", LastActivity: at.Add(-time.Hour)}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := s.Put(ctx, &Record{AnalysisID: "a1"}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if got, _ := s.Get(ctx, "a1"); !got.LastActivity.Equal(at) {
+		t.Errorf("LastActivity after stale Puts = %v, want %v", got.LastActivity, at)
+	}
+
 	if err := s.SetLastActivity(ctx, "missing", at); err != nil {
 		t.Errorf("SetLastActivity on a deleted analysis: %v", err)
 	}

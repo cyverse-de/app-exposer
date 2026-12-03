@@ -1,8 +1,6 @@
 package main
 
 import (
-	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -17,26 +15,6 @@ func wantsHTML(c echo.Context) bool {
 	return strings.Contains(c.Request().Header.Get(echo.HeaderAccept), echo.MIMETextHTML)
 }
 
-// errorCodeMessage extracts the status code and a user-facing message from an
-// error, mirroring Echo's own DefaultHTTPErrorHandler so the HTML and JSON
-// branches agree on what to report.
-func errorCodeMessage(err error) (int, string) {
-	code, msg := http.StatusInternalServerError, ""
-	var he *echo.HTTPError
-	if errors.As(err, &he) {
-		code = he.Code
-		if s, ok := he.Message.(string); ok {
-			msg = s
-		} else if he.Message != nil {
-			msg = fmt.Sprint(he.Message)
-		}
-	}
-	if msg == "" {
-		msg = http.StatusText(code)
-	}
-	return code, msg
-}
-
 // htmlErrorHandler renders a styled HTML error page for browser requests and
 // delegates everything else to Echo's default handler, so the JSON API contract
 // for machine clients is unchanged.
@@ -46,7 +24,7 @@ func htmlErrorHandler(fallback echo.HTTPErrorHandler) echo.HTTPErrorHandler {
 			fallback(err, c)
 			return
 		}
-		code, msg := errorCodeMessage(err)
+		code, msg := vicepages.ErrorCodeMessage(err)
 		html, rerr := vicepages.ErrorPageHTML(code, msg)
 		if rerr != nil {
 			log.Errorf("rendering error page: %v", rerr)

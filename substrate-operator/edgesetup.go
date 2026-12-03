@@ -63,6 +63,7 @@ type edgeDeps struct {
 	activity   *state.Activity
 	resume     func(*store.Record)
 	baseDomain string
+	userSuffix string
 	ateCAFile  string
 	apiIssuer  string
 }
@@ -98,6 +99,7 @@ func newEdge(ctx context.Context, f *edgeFlags, d edgeDeps) (*echo.Echo, error) 
 	f.login.StateSecret = []byte(envOr("EDGE_STATE_SECRET", f.stateSecret))
 	f.login.CookieSecret = []byte(envOr("EDGE_COOKIE_SECRET", f.cookieSecret))
 	f.login.AdminEntitlements = operatorauth.ParseAdminEntitlements(f.adminEntitlements)
+	f.login.UserSuffix = d.userSuffix
 	if deps.Login, err = edge.NewLogin(provider, f.login); err != nil {
 		return nil, err
 	}

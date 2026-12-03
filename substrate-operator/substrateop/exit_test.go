@@ -3,6 +3,7 @@ package substrateop
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/substrate-operator/atefake"
@@ -30,7 +31,8 @@ func TestNoFileTransfers(t *testing.T) {
 		{"download-input-files", http.MethodPost, path + opapi.RouteDownloadInputFiles, nil, http.StatusNotImplemented},
 		{"save-output-files", http.MethodPost, path + opapi.RouteSaveOutputFiles, nil, http.StatusNotImplemented},
 		{"save-and-exit deletes", http.MethodPost, path + opapi.RouteSaveAndExit, nil, http.StatusAccepted},
-		{"save-and-exit again", http.MethodPost, path + opapi.RouteSaveAndExit, nil, http.StatusNotFound},
+		{"save-and-exit again", http.MethodPost, path + opapi.RouteSaveAndExit, nil, http.StatusAccepted},
+		{"save-and-exit of an unknown analysis", http.MethodPost, "/analyses/unknown" + opapi.RouteSaveAndExit, nil, http.StatusAccepted},
 	}
 	for _, s := range steps {
 		t.Run(s.name, func(t *testing.T) {
@@ -42,7 +44,15 @@ func TestNoFileTransfers(t *testing.T) {
 			}
 		})
 	}
-	if ate.Actor(naming.Atespace(spec.UserID), naming.Actor(string(spec.ExternalID))) != nil {
-		t.Error("save-and-exit left the actor behind")
+	// The delete runs in the background.
+	deadline := time.Now().Add(5 * time.Second)
+	for ate.Actor(naming.Atespace(spec.UserID), naming.Actor(string(spec.ExternalID))) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("save-and-exit left the actor behind")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if code, _ := request(t, op.e, http.MethodGet, path, nil); code != http.StatusNotFound {
+		t.Errorf("GET after save-and-exit: status %d, want 404", code)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/cyverse-de/app-exposer/common"
 	"github.com/cyverse-de/app-exposer/operatorauth"
 	"github.com/cyverse-de/go-mod/viceauth"
 	"github.com/labstack/echo/v4"
@@ -46,6 +47,9 @@ type LoginConfig struct {
 	SessionTTL time.Duration
 	// AdminEntitlements grant access to every analysis.
 	AdminEntitlements []string
+	// UserSuffix completes Keycloak usernames to match allowed-users entries,
+	// e.g. "@iplantcollaborative.org".
+	UserSuffix string
 }
 
 // Login runs the OAuth code flow for analysis hosts and checks the session
@@ -72,6 +76,7 @@ func newLogin(endpoint oauth2.Endpoint, verifier *oidc.IDTokenVerifier, cfg Logi
 		"callback URL":  cfg.CallbackURL == "",
 		"state secret":  len(cfg.StateSecret) == 0,
 		"cookie secret": len(cfg.CookieSecret) == 0,
+		"user suffix":   cfg.UserSuffix == "",
 	} {
 		if empty {
 			missing = append(missing, name)
@@ -124,16 +129,24 @@ func (l *Login) session(r *http.Request) (session, bool) {
 }
 
 // isCallback reports whether the request is the relay returning from Keycloak.
-func isCallback(r *http.Request) bool {
+// The state must be one this edge signed, so an app's own OAuth callbacks on
+// its analysis host reach the app.
+func (l *Login) isCallback(r *http.Request) bool {
 	q := r.URL.Query()
-	return q.Has("state") && (q.Has("code") || q.Has("error"))
+	if !q.Has("code") && !q.Has("error") {
+		return false
+	}
+	_, err := l.state.Decode(q.Get("state"))
+	return err == nil
 }
 
 // start sends the browser to Keycloak, remembering the URL it asked for. Only
 // a navigation can follow the redirect, so other requests get a 401.
 func (l *Login) start(c echo.Context) error {
 	r := c.Request()
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	// Background requests from an open tab would replace the state cookie of
+	// a login already under way.
+	if !isNavigation(r) {
 		return echo.NewHTTPError(http.StatusUnauthorized, "log in to the analysis first")
 	}
 	nonce := make([]byte, 16)
@@ -217,24 +230,30 @@ func (l *Login) finish(c echo.Context) error {
 	return c.Redirect(http.StatusFound, back.RequestURI())
 }
 
-// allowed reports whether a session may use an analysis. Allowed-users entries
-// carry the user suffix, e.g. "alice@iplantcollaborative.org", while Keycloak
-// usernames don't.
-func allowed(s session, allowedUsers []string) bool {
-	return s.Admin || slices.ContainsFunc(allowedUsers, func(u string) bool {
-		name, _, _ := strings.Cut(u, "@")
-		return u == s.User || name == s.User
-	})
+// allowed reports whether a session may use an analysis. Keycloak usernames
+// lack the suffix that allowed-users entries usually carry.
+func (l *Login) allowed(s session, allowedUsers []string) bool {
+	full := common.FixUsername(s.User, l.cfg.UserSuffix)
+	return s.Admin || slices.ContainsFunc(allowedUsers, func(u string) bool { return u == s.User || u == full })
 }
 
 // stripSessionCookie removes the edge's cookies from a request bound for the
-// app, so code in the analysis never sees a visitor's session.
+// app, so code in the analysis never sees a visitor's session. It edits the
+// header text, since parsing and re-serializing cookies drops or quotes the
+// values Go considers invalid.
 func stripSessionCookie(r *http.Request) {
-	cookies := r.Cookies()
-	r.Header.Del("Cookie")
-	for _, ck := range cookies {
-		if ck.Name != sessionCookie && ck.Name != stateCookie {
-			r.AddCookie(ck)
+	var kept []string
+	for _, line := range r.Header.Values("Cookie") {
+		for part := range strings.SplitSeq(line, ";") {
+			part = strings.TrimSpace(part)
+			name, _, _ := strings.Cut(part, "=")
+			if part != "" && name != sessionCookie && name != stateCookie {
+				kept = append(kept, part)
+			}
 		}
+	}
+	r.Header.Del("Cookie")
+	if len(kept) > 0 {
+		r.Header.Set("Cookie", strings.Join(kept, "; "))
 	}
 }

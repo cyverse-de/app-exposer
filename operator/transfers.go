@@ -74,7 +74,7 @@ func (o *Operator) HandleSaveAndExit(c echo.Context) error {
 		bgCtx, cancel := context.WithTimeout(context.Background(), maxTransferLifetime)
 		defer cancel()
 
-		if err := o.triggerFileTransfer(bgCtx, analysisID, "/upload"); err != nil {
+		if err := o.triggerFileTransfer(bgCtx, analysisID, filetransfer.RouteUpload); err != nil {
 			log.Errorf("upload failed for analysis %s, proceeding with resource cleanup anyway: %v", analysisID, err)
 		} else {
 			log.Infof("upload complete for analysis %s, proceeding with cleanup", analysisID)
@@ -102,7 +102,7 @@ func (o *Operator) HandleSaveAndExit(c echo.Context) error {
 //	@Failure		400	{object}	common.ErrorResponse
 //	@Router			/analyses/{analysis-id}/download-input-files [post]
 func (o *Operator) HandleDownloadInputFiles(c echo.Context) error {
-	return o.handleAsyncTransfer(c, "download-input-files", "/download")
+	return o.handleAsyncTransfer(c, "download-input-files", filetransfer.RouteDownload)
 }
 
 // HandleSaveOutputFiles triggers the file-transfer sidecar to upload
@@ -117,7 +117,7 @@ func (o *Operator) HandleDownloadInputFiles(c echo.Context) error {
 //	@Failure		400	{object}	common.ErrorResponse
 //	@Router			/analyses/{analysis-id}/save-output-files [post]
 func (o *Operator) HandleSaveOutputFiles(c echo.Context) error {
-	return o.handleAsyncTransfer(c, "save-output-files", "/upload")
+	return o.handleAsyncTransfer(c, "save-output-files", filetransfer.RouteUpload)
 }
 
 // handleAsyncTransfer validates the analysis-id param, starts a file
@@ -175,7 +175,7 @@ func (o *Operator) triggerFileTransfer(ctx context.Context, analysisID, reqpath 
 	}
 
 	svc := svcList.Items[0]
-	base := &url.URL{Scheme: "http", Host: fmt.Sprintf("%s.%s:%d", svc.Name, svc.Namespace, filetransfer.Port)}
+	base := &url.URL{Scheme: "http", Host: fmt.Sprintf("%s.%s:%d", svc.Name, svc.Namespace, constants.FileTransfersPort)}
 	client := filetransfer.Client{HTTP: transferHTTPClient, Sleep: pollSleep}
 	return client.Run(ctx, base, reqpath, "analysis "+analysisID)
 }

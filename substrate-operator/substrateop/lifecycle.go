@@ -93,6 +93,9 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 			Actor:        ref,
 			EgressPolicy: egressPolicy(rec),
 		})); err != nil {
+			// The leader's redrive would start the actor without its policy,
+			// and app-exposer tries another operator after a failed launch.
+			o.undoLaunch(ctx, rec.AnalysisID)
 			return ateError(err, "creating the actor's egress policy")
 		}
 	}
@@ -110,6 +113,15 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	// The analysis exists now, so the launch reports success even if the
 	// describe failed: a 5xx would send the scheduler to another operator.
 	return c.JSON(http.StatusCreated, o.describe(rec, actor))
+}
+
+// undoLaunch deletes what a failed launch left, even if the request is gone.
+func (o *Operator) undoLaunch(ctx context.Context, id opapi.AnalysisID) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.cfg.ResumeTimeout)
+	defer cancel()
+	if err := o.remove(ctx, id); err != nil {
+		log.Errorf("cleaning up the failed launch of analysis %s failed, so its actor may still be started without egress; delete the analysis to finish: %v", id, err)
+	}
 }
 
 // launchRecord builds the record for a new analysis, keeping the creation

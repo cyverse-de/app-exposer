@@ -7,11 +7,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -30,15 +28,9 @@ import (
 	"github.com/sirupsen/logrus"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"golang.org/x/sync/errgroup"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 var log = common.Log
-
-// shutdownTimeout bounds how long in-flight API requests get on shutdown.
-const shutdownTimeout = 10 * time.Second
 
 func main() {
 	if err := run(); err != nil {
@@ -65,7 +57,7 @@ func run() error {
 		lease            jobstatus.LeaseConfig
 		flushInterval    time.Duration
 		cpuCfg           cpustats.Config
-		edgeFlags        edgeFlags
+		edgeCfg          edgeFlags
 	)
 	flag.IntVar(&port, "port", 60001, "Listen port for the operator API")
 	flag.StringVar(&logLevel, "log-level", "info", "Log level")
@@ -102,7 +94,7 @@ func run() error {
 	flag.StringVar(&clientID, "api-auth-client-id", "", "Expected client ID (azp claim) for API auth")
 	flag.StringVar(&adminRole, "admin-role", "vice-operator", "Realm role that grants API access")
 	flag.StringVar(&adminEntitlement, "admin-entitlements", "", "Comma-separated entitlement values that grant API access")
-	edgeFlags.register()
+	edgeCfg.register()
 	flag.Parse()
 
 	level, err := logrus.ParseLevel(logLevel)
@@ -210,9 +202,9 @@ func run() error {
 	}
 	op.RegisterRoutes(api)
 
-	edgeServer, err := newEdge(ctx, &edgeFlags, edgeDeps{
+	edgeServer, err := newEdge(ctx, &edgeCfg, edgeDeps{
 		cache: cache, activity: activity, resume: op.ResumeInBackground,
-		baseDomain: frontend.Host, ateCAFile: ateCfg.CAFile, apiIssuer: issuerURL,
+		baseDomain: frontend.Host, userSuffix: cfg.UserSuffix, ateCAFile: ateCfg.CAFile, apiIssuer: issuerURL,
 	})
 	if err != nil {
 		return err
@@ -221,79 +213,7 @@ func run() error {
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return serve(gctx, "API", e, port) })
 	if edgeServer != nil {
-		g.Go(func() error { return serve(gctx, "edge", edgeServer, edgeFlags.port) })
+		g.Go(func() error { return serve(gctx, "edge", edgeServer, edgeCfg.port) })
 	}
 	return g.Wait()
-}
-
-// serve runs e on port until ctx is done, then gives in-flight requests
-// shutdownTimeout to finish.
-func serve(ctx context.Context, name string, e *echo.Echo, port int) error {
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-		defer cancel()
-		if err := e.Shutdown(shutdownCtx); err != nil {
-			log.Errorf("shutting down the %s listener: %v", name, err)
-		}
-	}()
-	// Long-lived connections such as WebSockets rule out read and write
-	// timeouts, but a client still has to send its headers promptly.
-	e.Server.ReadHeaderTimeout = 30 * time.Second
-	if err := e.Start(fmt.Sprintf(":%d", port)); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("%s listener: %w", name, err)
-	}
-	return nil
-}
-
-// firstPoll blocks until a poll succeeds, so the API never serves an empty
-// cache and a misconfiguration shows up in the logs before traffic arrives.
-func firstPoll(ctx context.Context, p *state.Poller, retryInterval time.Duration) error {
-	for {
-		err := p.Poll(ctx)
-		if err == nil {
-			return nil
-		}
-		log.Errorf("the first poll of analysis state failed; the API starts once one succeeds: %v", err)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(retryInterval):
-		}
-	}
-}
-
-func kubeClient(kubeconfig string) (kubernetes.Interface, error) {
-	var (
-		rc  *rest.Config
-		err error
-	)
-	if kubeconfig == "" {
-		rc, err = rest.InClusterConfig()
-	} else {
-		rc, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("loading Kubernetes config: %w", err)
-	}
-	return kubernetes.NewForConfig(rc)
-}
-
-// parseSelector parses "k=v,k2=v2".
-func parseSelector(s string) (map[string]string, error) {
-	sel := map[string]string{}
-	for pair := range strings.SplitSeq(s, ",") {
-		if pair == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(pair, "=")
-		if !ok || k == "" {
-			return nil, fmt.Errorf("--worker-selector entry %q is not key=value", pair)
-		}
-		sel[k] = v
-	}
-	if len(sel) == 0 {
-		return nil, fmt.Errorf("--worker-selector must name at least one label, or analyses could land on any pool")
-	}
-	return sel, nil
 }

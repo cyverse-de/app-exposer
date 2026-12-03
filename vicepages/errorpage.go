@@ -1,7 +1,11 @@
 package vicepages
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
+
+	"github.com/labstack/echo/v4"
 )
 
 // errorPageData is the template data for the styled HTML error page.
@@ -21,4 +25,23 @@ func ErrorPageHTML(code int, message string) (string, error) {
 		message = ""
 	}
 	return render(errorTemplate, errorPageData{Code: code, Title: title, Message: message})
+}
+
+// ErrorCodeMessage extracts the status code and a user-facing message from an
+// error, as Echo's DefaultHTTPErrorHandler does, so every error page agrees.
+func ErrorCodeMessage(err error) (int, string) {
+	code, msg := http.StatusInternalServerError, ""
+	var he *echo.HTTPError
+	if errors.As(err, &he) {
+		code = he.Code
+		if s, ok := he.Message.(string); ok {
+			msg = s
+		} else if he.Message != nil {
+			msg = fmt.Sprint(he.Message)
+		}
+	}
+	if msg == "" {
+		msg = http.StatusText(code)
+	}
+	return code, msg
 }

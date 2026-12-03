@@ -91,7 +91,7 @@ func (s *Sampler) Run(ctx context.Context, leading func() bool) {
 	for {
 		if leading() {
 			if err := s.Scrape(ctx); err != nil && ctx.Err() == nil {
-				log.Errorf("measuring analysis CPU failed, so idle analyses stay running until a scrape succeeds; atelet may be down or its metrics port unreachable from the operator: %v", err)
+				log.Errorf("measuring analysis CPU failed in part, so idle analyses on the affected nodes stay running; atelet may be down or its metrics port unreachable from the operator: %v", err)
 			}
 		} else {
 			s.forget()
@@ -110,26 +110,29 @@ func (s *Sampler) forget() {
 	clear(s.history)
 }
 
-// Scrape reads every atelet and records one sample per template. A scrape
-// that misses any atelet records nothing: a template's total would look like
-// it dropped, and its rate would be wrong.
+// Scrape reads every atelet and records one sample per template, and returns
+// the atelets it couldn't read. Their templates' totals come out low, which
+// Cores reads as a restart or as a busy actor, never as an idle one, so only
+// analyses on those nodes are affected.
 func (s *Sampler) Scrape(ctx context.Context) error {
 	pods, err := s.kube.CoreV1().Pods(s.cfg.Namespace).List(ctx, metav1.ListOptions{LabelSelector: s.cfg.Selector})
 	if err != nil {
 		return fmt.Errorf("listing atelet pods: %w", err)
 	}
 	totals := map[key]float64{}
+	var errs []error
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		if p.Status.Phase != corev1.PodRunning || p.Status.PodIP == "" {
-			return fmt.Errorf("atelet pod %s is not running", p.Name)
+			errs = append(errs, fmt.Errorf("atelet pod %s is not running", p.Name))
+			continue
 		}
 		if err := s.scrapeOne(ctx, p.Status.PodIP, totals); err != nil {
-			return fmt.Errorf("scraping atelet pod %s: %w", p.Name, err)
+			errs = append(errs, fmt.Errorf("scraping atelet pod %s: %w", p.Name, err))
 		}
 	}
 	s.record(time.Now(), totals)
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Sampler) scrapeOne(ctx context.Context, ip string, totals map[key]float64) error {

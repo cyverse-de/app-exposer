@@ -94,6 +94,8 @@ type Operator struct {
 	resuming sync.Map
 	// suspending does the same for idle suspends.
 	suspending sync.Map
+	// exiting does the same for save-and-exit.
+	exiting sync.Map
 	// redrivenAt is when the leader last restarted each pending analysis.
 	// Only the poller's goroutine touches it.
 	redrivenAt map[opapi.AnalysisID]time.Time

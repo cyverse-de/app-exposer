@@ -106,7 +106,9 @@ func (s *ConfigMaps) configMap(r *Record) (*corev1.ConfigMap, error) {
 	return cm, nil
 }
 
-// Put creates or replaces the record for r.AnalysisID.
+// Put creates or replaces the record for r.AnalysisID. Replacing it leaves
+// the last-activity annotation alone: other replicas patch it, and r may hold
+// an older value.
 func (s *ConfigMaps) Put(ctx context.Context, r *Record) error {
 	cm, err := s.configMap(r)
 	if err != nil {
@@ -115,7 +117,15 @@ func (s *ConfigMaps) Put(ctx context.Context, r *Record) error {
 	cms := s.client.CoreV1().ConfigMaps(s.namespace)
 	_, err = cms.Create(ctx, cm, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
-		_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
+		var patch []byte
+		patch, err = json.Marshal(map[string]any{
+			"metadata": map[string]any{"labels": cm.Labels},
+			"data":     cm.Data,
+		})
+		if err != nil {
+			return fmt.Errorf("encoding the record patch for analysis %s: %w", r.AnalysisID, err)
+		}
+		_, err = cms.Patch(ctx, cm.Name, types.MergePatchType, patch, metav1.PatchOptions{})
 	}
 	if err != nil {
 		return fmt.Errorf("storing record for analysis %s: %w", r.AnalysisID, err)
@@ -171,7 +181,7 @@ func (s *ConfigMaps) SetLastActivity(ctx context.Context, id opapi.AnalysisID, t
 		lastActivityAnnotation: t.UTC().Format(time.RFC3339),
 	}}})
 	if err != nil {
-		return err
+		return fmt.Errorf("encoding the activity patch for analysis %s: %w", id, err)
 	}
 	_, err = s.client.CoreV1().ConfigMaps(s.namespace).Patch(ctx, configMapName(id), types.MergePatchType, patch, metav1.PatchOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {

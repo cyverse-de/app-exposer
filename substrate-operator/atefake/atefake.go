@@ -26,6 +26,14 @@ type Control struct {
 	actors    map[string]*ateapi.Actor
 	policies  map[string]*ateapi.EgressPolicy
 	workers   []*ateapi.Worker
+	policyErr error
+}
+
+// FailEgressPolicies makes CreateActorEgressPolicy return err; nil restores it.
+func (f *Control) FailEgressPolicies(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.policyErr = err
 }
 
 // New returns a fake with the given workers.
@@ -128,6 +136,9 @@ func (f *Control) DeleteActorTemplate(_ context.Context, r *ateapi.DeleteActorTe
 func (f *Control) CreateActorEgressPolicy(_ context.Context, r *ateapi.CreateActorEgressPolicyRequest, _ ...grpc.CallOption) (*ateapi.EgressPolicy, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.policyErr != nil {
+		return nil, f.policyErr
+	}
 	k := key(r.GetActor().GetAtespace(), r.GetActor().GetName())
 	if _, ok := f.actors[k]; !ok {
 		return nil, status.Errorf(codes.NotFound, "actor %s not found", k)

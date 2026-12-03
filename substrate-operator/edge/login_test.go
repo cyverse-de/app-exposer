@@ -74,7 +74,7 @@ func (k *fakeKeycloak) login(t *testing.T, callbackURL string) *Login {
 	l, err := newLogin(oauth2.Endpoint{AuthURL: testIssuer + "/auth", TokenURL: k.server.URL}, verifier, LoginConfig{
 		ClientID: "vice", ClientSecret: "secret", CallbackURL: callbackURL,
 		StateSecret: []byte("state-key"), CookieSecret: []byte("cookie-key"),
-		SessionTTL: time.Hour, AdminEntitlements: []string{"de-admins"},
+		SessionTTL: time.Hour, AdminEntitlements: []string{"de-admins"}, UserSuffix: "@iplantcollaborative.org",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +197,8 @@ func TestSession(t *testing.T) {
 }
 
 func TestAllowed(t *testing.T) {
-	list := []string{"alice@iplantcollaborative.org", "bob"}
+	l := testLogin(t, "https://login.cyverse.run/auth/callback")
+	list := []string{"alice@iplantcollaborative.org", "bob", "dave@other.org"}
 	tests := []struct {
 		name string
 		s    session
@@ -206,12 +207,13 @@ func TestAllowed(t *testing.T) {
 		{"bare username matches a suffixed entry", session{User: "alice"}, true},
 		{"bare entry", session{User: "bob"}, true},
 		{"full username", session{User: "alice@iplantcollaborative.org"}, true},
+		{"entry from another domain", session{User: "dave"}, false},
 		{"not listed", session{User: "carol"}, false},
 		{"admin", session{User: "carol", Admin: true}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := allowed(tt.s, list); got != tt.want {
+			if got := l.allowed(tt.s, list); got != tt.want {
 				t.Errorf("allowed = %v, want %v", got, tt.want)
 			}
 		})

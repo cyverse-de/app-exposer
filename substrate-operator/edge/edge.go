@@ -7,6 +7,7 @@ package edge
 
 import (
 	"context"
+	"errors"
 	"html"
 	"net"
 	"net/http"
@@ -98,20 +99,23 @@ func (h *handler) serve(c echo.Context) error {
 	}
 
 	if l := h.deps.Login; l != nil {
-		if isCallback(r) {
+		if l.isCallback(r) {
 			return l.finish(c)
 		}
 		s, ok := l.session(r)
 		if !ok {
 			return l.start(c)
 		}
-		if !allowed(s, e.Record.AllowedUsers) {
+		if !l.allowed(s, e.Record.AllowedUsers) {
 			log.Infof("user %s was refused analysis %s, as they aren't in its allowed users", s.User, e.Record.AnalysisID)
 			return echo.NewHTTPError(http.StatusForbidden, "you don't have access to this analysis")
 		}
 	}
 
-	if s, _ := state.AnalysisState(e.Actor); e.Actor == nil || s != opapi.StateRunning {
+	if e.Actor == nil {
+		return h.notRunning(c, e)
+	}
+	if s, _ := state.AnalysisState(e.Actor); s != opapi.StateRunning {
 		return h.notRunning(c, e)
 	}
 	h.deps.Activity.Touch(e.Record.AnalysisID)
@@ -203,21 +207,17 @@ func errorPage(err error, c echo.Context) {
 	if c.Response().Committed {
 		return
 	}
-	code, message := http.StatusInternalServerError, "something went wrong; see operator logs"
-	if he, ok := err.(*echo.HTTPError); ok {
-		code = he.Code
-		if m, ok := he.Message.(string); ok {
-			message = m
-		}
-	} else {
+	code, message := vicepages.ErrorCodeMessage(err)
+	if he := (*echo.HTTPError)(nil); !errors.As(err, &he) {
 		log.Errorf("edge request for %s%s failed: %v", c.Request().Host, c.Request().URL.Path, err)
+		message = "something went wrong; see operator logs"
 	}
-	page, err := vicepages.ErrorPageHTML(code, message)
-	if err != nil {
-		log.Errorf("rendering the error page: %v", err)
+	page, rerr := vicepages.ErrorPageHTML(code, message)
+	if rerr != nil {
+		log.Errorf("rendering the error page: %v", rerr)
 		page = html.EscapeString(message)
 	}
-	if err := c.HTML(code, page); err != nil {
-		log.Debugf("writing an error page to %s: %v", c.Request().RemoteAddr, err)
+	if werr := c.HTML(code, page); werr != nil {
+		log.Debugf("writing an error page to %s: %v", c.Request().RemoteAddr, werr)
 	}
 }

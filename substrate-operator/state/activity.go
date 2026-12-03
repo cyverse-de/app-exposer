@@ -62,18 +62,21 @@ func (a *Activity) Last(e Entry) time.Time {
 // to the record, once per flushInterval per analysis, and forgets analyses
 // that no longer exist.
 func (a *Activity) Observe(ctx context.Context, entries []Entry) {
-	exists := make(map[opapi.AnalysisID]bool, len(entries))
+	// recorded is each analysis's activity as written by any replica.
+	recorded := make(map[opapi.AnalysisID]time.Time, len(entries))
 	for _, e := range entries {
-		exists[e.Record.AnalysisID] = true
+		recorded[e.Record.AnalysisID] = e.Record.LastActivity
 	}
 	now := time.Now()
 	due := map[opapi.AnalysisID]time.Time{}
 	a.mu.Lock()
 	for id, t := range a.seen {
+		shared, exists := recorded[id]
 		switch {
-		case !exists[id]:
+		case !exists:
 			delete(a.seen, id)
-		case t.last.After(t.flushed) && now.Sub(t.flushed) >= a.flushInterval:
+		// Writing traffic older than another replica's would move it back.
+		case t.last.After(t.flushed) && t.last.After(shared) && now.Sub(t.flushed) >= a.flushInterval:
 			due[id] = t.last
 		}
 	}

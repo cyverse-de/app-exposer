@@ -95,7 +95,8 @@ func TestScrape(t *testing.T) {
 		t.Errorf("history = %+v, want one sample summing both atelets to 84", h)
 	}
 
-	// An atelet that can't be read fails the scrape and records nothing.
+	// An atelet that can't be read fails the scrape, which still records what
+	// the others report.
 	down := ateletPod("atelet-c", srv)
 	down.Status.PodIP = "127.0.0.2"
 	if _, err := kube.CoreV1().Pods("ate-system").Create(t.Context(), down, metav1.CreateOptions{}); err != nil {
@@ -104,8 +105,8 @@ func TestScrape(t *testing.T) {
 	if err := s.Scrape(t.Context()); err == nil {
 		t.Error("a scrape missing an atelet succeeded")
 	}
-	if h := s.history[key{"space", "t1"}]; len(h) != 1 {
-		t.Errorf("a failed scrape recorded a sample: %+v", h)
+	if h := s.history[key{"space", "t1"}]; len(h) != 2 || h[1].seconds != 84 {
+		t.Errorf("history = %+v, want a second sample of 84 from the readable atelets", h)
 	}
 }
 

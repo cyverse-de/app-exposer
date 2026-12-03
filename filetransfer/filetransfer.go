@@ -1,7 +1,7 @@
 // Package filetransfer is the VICE file-transfer sidecar protocol: POST
 // /download or /upload starts a transfer and returns its record, and GET
-// /download/{uuid} or /upload/{uuid} reports on it. vice-file-transfers and
-// vice-transfers serve it; the operators drive it.
+// /download/{uuid} or /upload/{uuid} reports on it. vice-file-transfers serves
+// it and vice-operator drives it.
 package filetransfer
 
 import (
@@ -18,25 +18,16 @@ import (
 
 var log = common.Log
 
-// Port is where the sidecar listens.
-const Port = 60001
-
 // Routes that start transfers.
 const (
 	RouteDownload = "/download"
 	RouteUpload   = "/upload"
 )
 
-// Transfer kinds and statuses.
+// The statuses a finished transfer reports.
 const (
-	KindDownload = "download"
-	KindUpload   = "upload"
-
-	StatusRequested   = "requested"
-	StatusDownloading = "downloading"
-	StatusUploading   = "uploading"
-	StatusFailed      = "failed"
-	StatusCompleted   = "completed"
+	StatusFailed    = "failed"
+	StatusCompleted = "completed"
 )
 
 // Record is a transfer as the sidecar reports it.

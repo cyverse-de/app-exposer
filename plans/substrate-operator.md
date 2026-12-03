@@ -457,8 +457,12 @@ over at least `--cpu-window` (2 minutes): atelet itself samples once a
 minute, so a shorter span can't tell an unchanged counter from an idle actor.
 - An analysis whose CPU can't be measured counts as busy: right after a
   resume (only samples since then count), after an atelet restart resets its
-  counter, or while any atelet can't be scraped. A broken metrics path stops
-  idle suspends rather than causing wrong ones.
+  counter, or while its node's atelet can't be scraped. An unreadable atelet
+  only lowers the totals of the templates on its node, which reads as a
+  restart or as activity, so a broken metrics path stops idle suspends on
+  that node rather than causing wrong ones. On the local cluster
+  (2026-12-03), an analysis was idle-suspended while a Pending stand-in
+  atelet failed every scrape.
 - So in practice an analysis is suspended no sooner than about the window
   plus a scrape after its last resume, even with a 1-minute idle timeout.
 - Measured on the local k0s cluster (2026-12-03), with the defaults: an idle
