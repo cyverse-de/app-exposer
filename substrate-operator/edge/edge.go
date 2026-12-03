@@ -152,6 +152,7 @@ func (h *handler) notRunning(c echo.Context, e state.Entry) error {
 		AppName:    e.Record.AppName,
 		AnalysisID: string(e.Record.AnalysisID),
 		TimeoutMs:  h.cfg.LoadingTimeout.Milliseconds(),
+		Resuming:   analysisState.IsSuspendedLike(),
 	})
 	if err != nil {
 		log.Errorf("rendering the loading page for analysis %s: %v", e.Record.AnalysisID, err)

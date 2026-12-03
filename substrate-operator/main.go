@@ -84,7 +84,7 @@ func run() error {
 	flag.DurationVar(&cfg.ResumeTimeout, "resume-timeout", 15*time.Minute, "Bound on a background resume, including a first boot's image pull")
 	flag.DurationVar(&cfg.PendingResumeAfter, "pending-resume-after", 2*time.Minute, "How long an analysis may wait for its first resume before the leader starts it again")
 	flag.DurationVar(&pollInterval, "poll-interval", 5*time.Second, "How often to refresh analysis state from Substrate")
-	flag.DurationVar(&cfg.DefaultIdleTimeout, "default-idle-timeout", 0, "Suspend analyses whose spec sets no idle timeout after this long without user traffic; 0 never does")
+	flag.DurationVar(&cfg.DefaultIdleTimeout, "default-idle-timeout", time.Minute, "Suspend analyses whose spec sets no idle timeout after this long without user traffic; 0 never does")
 	flag.DurationVar(&flushInterval, "activity-flush-interval", state.DefaultActivityFlushInterval, "How often each replica shares its analysis traffic with the leader through the analysis records")
 	flag.StringVar(&listenerURL, "status-listener-url", "", "Base URL of job-status-listener; empty disables status publishing, leaving app-exposer's reconciler as the only status source")
 	flag.StringVar(&lease.Namespace, "status-lease-namespace", "", "Namespace for the leader-election Lease (defaults to --namespace)")
@@ -104,6 +104,9 @@ func run() error {
 	logrus.SetLevel(level)
 	if cfg.WorkerSelector, err = parseSelector(workerSelector); err != nil {
 		return err
+	}
+	if cfg.DefaultIdleTimeout > 0 && cfg.DefaultIdleTimeout < 2*flushInterval {
+		log.Warnf("--default-idle-timeout %s is under twice --activity-flush-interval %s, so traffic on other replicas may arrive too late to keep analyses running", cfg.DefaultIdleTimeout, flushInterval)
 	}
 
 	k8s, err := kubeClient(kubeconfig)

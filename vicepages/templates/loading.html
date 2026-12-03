@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <title>Launching: {{.AppName}} | Discovery Environment</title>
+    <title>{{if .Resuming}}Resuming{{else}}Launching{{end}}: {{.AppName}} | Discovery Environment</title>
     {{template "head-common" .}}
     <style>
 {{template "styles-common" .}}
@@ -278,7 +278,7 @@
         <div class="card" role="status" aria-live="polite">
             <div class="card-header">
                 <span class="material-symbols-outlined">rocket_launch</span>
-                <h1>Launching <span class="app-name">{{.AppName}}</span></h1>
+                <h1>{{if .Resuming}}Resuming{{else}}Launching{{end}} <span class="app-name">{{.AppName}}</span></h1>
             </div>
             <div class="card-body">
                 <!-- Stage rail: 4 discrete steps that mirror the Stage type in vicepages/loading.go -->
@@ -337,6 +337,7 @@
     (function() {
         var analysisID = "{{.AnalysisID}}";
         var timeoutMs = {{.TimeoutMs}};
+        var action = {{if .Resuming}}"Resume"{{else}}"Launch"{{end}};
         var startTime = Date.now();
         var pollInterval = 5000;
         // The ready-reload delay gives the Gateway time to reconcile the
@@ -449,7 +450,7 @@
         function poll() {
             // Check client-side timeout.
             if (timeoutMs > 0 && (Date.now() - startTime) > timeoutMs) {
-                showError("Launch timed out. Please contact support.", {
+                showError(action + " timed out. Please contact support.", {
                     stage: "client-timeout",
                     error: "client-side timeout after " + timeoutMs + "ms"
                 });
@@ -539,7 +540,7 @@
                 "(Please describe what you were trying to do.)";
             support.href =
                 "mailto:support@cyverse.org" +
-                "?subject=" + encodeURIComponent("VICE Launch Failure - " + analysisID) +
+                "?subject=" + encodeURIComponent("VICE " + action + " Failure - " + analysisID) +
                 "&body=" + encodeURIComponent(body);
         }
 

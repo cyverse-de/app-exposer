@@ -429,19 +429,21 @@ delete, Completed were published.
 The edge proxy records traffic for every proxied request and every read or
 write on an upgraded connection such as a WebSocket. Each replica writes its
 latest traffic to the record's `substrate-operator.cyverse.org/last-activity`
-annotation, at most once per `--activity-flush-interval` (1 minute) per
+annotation, at most once per `--activity-flush-interval` (15 seconds) per
 analysis, with a patch that can't clobber other changes to the record. The
 leader reads it with each poll and suspends a running analysis when the
 latest traffic on any replica, or its actor's last update if later, is older
-than `spec.suspend.idleTimeoutSeconds`, or `--default-idle-timeout` when the
-spec sets none. The actor's update time is no earlier than its last resume,
+than `spec.suspend.idleTimeoutSeconds`, or `--default-idle-timeout` (1
+minute, a starting point to tune) when the spec sets none. The actor's update time is no earlier than its last resume,
 so a resumed analysis gets a full timeout; Substrate doesn't rewrite a running
-actor on a timer, as the live run confirmed. Timeouts much shorter than the
-flush interval would see other replicas' traffic late. The suspend is async;
+actor on a timer, as the live run confirmed. Timeouts under about twice the
+flush interval would see other replicas' traffic too late; the operator warns
+at startup. A 15-second flush costs one ConfigMap patch per active analysis
+every 15 seconds, across all replicas. The suspend is async;
 the snapshot uploads in the background.
 
-`--default-idle-timeout` is 0 (off) until the default is decided, and
-app-exposer doesn't set `spec.suspend` yet.
+app-exposer doesn't set `spec.suspend` yet, so the default applies to every
+analysis.
 
 An open browser tab generates traffic by itself. JupyterLab, for example,
 polls `/api/kernels`, `/api/sessions` and `/api/terminals`, so "any request"
@@ -549,8 +551,6 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
   closed looks idle and gets suspended mid-run. Counting CPU use from the
   actor (if Substrate exposes it) or letting users pin an analysis may be
   needed.
-- The loading page says "Launching" while resuming too; it may want a
-  "Resuming" heading.
 - Whether a `CRASHED` analysis should offer the user a "restore to last
   suspend" button rather than failing.
 - Worker pool shapes for production, and how many of each.

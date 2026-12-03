@@ -10,9 +10,9 @@ import (
 )
 
 // DefaultActivityFlushInterval is how often a replica writes an analysis's
-// latest traffic to its record. Idle timeouts much shorter than this would
-// see other replicas' traffic late.
-const DefaultActivityFlushInterval = time.Minute
+// latest traffic to its record. Idle timeouts under about twice this would
+// see other replicas' traffic too late.
+const DefaultActivityFlushInterval = 15 * time.Second
 
 // Activity records the user traffic this replica's edge proxy sees, and
 // shares it with the other replicas through the analysis records, so the

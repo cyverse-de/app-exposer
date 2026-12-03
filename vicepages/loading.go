@@ -53,6 +53,9 @@ type LoadingPage struct {
 	AnalysisID string
 	// TimeoutMs is how long the page polls before giving up; 0 polls forever.
 	TimeoutMs int64
+	// Resuming says the analysis is coming back from a suspend rather than
+	// starting for the first time.
+	Resuming bool
 }
 
 // LoadingPageHTML renders the loading page, which polls LoadingStatusPath and
