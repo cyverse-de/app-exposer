@@ -14,6 +14,7 @@ import (
 
 	"github.com/cyverse-de/app-exposer/common"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
+	"github.com/cyverse-de/app-exposer/substrate-operator/cpustats"
 	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/labstack/echo/v4"
@@ -49,6 +50,10 @@ type Config struct {
 	// DefaultIdleTimeout suspends analyses whose spec sets no idle timeout;
 	// 0 leaves them running.
 	DefaultIdleTimeout time.Duration
+	// IdleCPUPercent also requires an idle analysis's CPU use to be at most
+	// this percentage of its CPU limit before it's suspended; 0 judges by
+	// traffic alone.
+	IdleCPUPercent float64
 }
 
 // ImagePinner pins an image reference to a digest; images.Pin in production.
@@ -64,6 +69,8 @@ type Deps struct {
 	Cache    *state.Cache
 	Leader   *state.Leader
 	Activity *state.Activity
+	// CPU measures analyses' CPU use; needed when IdleCPUPercent is set.
+	CPU cpustats.Usage
 }
 
 // Operator serves the v1 API over a Substrate control client and a record
@@ -76,6 +83,7 @@ type Operator struct {
 	cache      *state.Cache
 	leader     *state.Leader
 	activity   *state.Activity
+	cpu        cpustats.Usage
 	cfg        Config
 	baseDomain string
 
@@ -110,6 +118,12 @@ func New(d Deps, cfg Config) (*Operator, error) {
 	if cfg.DefaultIdleTimeout < 0 {
 		return nil, fmt.Errorf("the default idle timeout can't be negative")
 	}
+	if cfg.IdleCPUPercent < 0 || cfg.IdleCPUPercent > 100 {
+		return nil, fmt.Errorf("the idle CPU percentage must be between 0 and 100")
+	}
+	if cfg.IdleCPUPercent > 0 && d.CPU == nil {
+		return nil, errors.New("an idle CPU percentage needs a CPU usage source")
+	}
 	return &Operator{
 		ate:        d.ATE,
 		store:      d.Records,
@@ -118,6 +132,7 @@ func New(d Deps, cfg Config) (*Operator, error) {
 		cache:      d.Cache,
 		leader:     d.Leader,
 		activity:   d.Activity,
+		cpu:        d.CPU,
 		cfg:        cfg,
 		baseDomain: u.Host,
 		redrivenAt: map[opapi.AnalysisID]time.Time{},

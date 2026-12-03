@@ -445,6 +445,26 @@ the snapshot uploads in the background.
 app-exposer doesn't set `spec.suspend` yet, so the default applies to every
 analysis.
 
+**CPU.** Traffic alone would suspend a long computation running with the
+browser closed, so the leader also requires the analysis's CPU use to be at
+most `--idle-cpu-percent` (5) of its CPU limit; 0 judges by traffic alone.
+ateapi reports no usage, but each node's atelet publishes
+`ate_actor_stats_cpu_time_seconds_total` per actor template on its metrics
+port (9090), and the operator creates one template per analysis. The leader
+scrapes every atelet every `--cpu-sample-interval` (30 seconds) and averages
+over at least `--cpu-window` (2 minutes): atelet itself samples once a
+minute, so a shorter span can't tell an unchanged counter from an idle actor.
+- An analysis whose CPU can't be measured counts as busy: right after a
+  resume (only samples since then count), after an atelet restart resets its
+  counter, or while any atelet can't be scraped. A broken metrics path stops
+  idle suspends rather than causing wrong ones.
+- So in practice an analysis is suspended no sooner than about the window
+  plus a scrape after its last resume, even with a 1-minute idle timeout.
+- Measured on the local k0s cluster (2026-12-03), with the defaults: an idle
+  JupyterLab was suspended 2.5 minutes after its last request, at 0.000 of
+  2 cores; one whose kernel spun a thread used 1 of its 2 cores (50%) and was
+  still running 6 minutes later.
+
 An open browser tab generates traffic by itself. JupyterLab, for example,
 polls `/api/kernels`, `/api/sessions` and `/api/terminals`, so "any request"
 would keep a forgotten tab's analysis running forever. Which requests count
@@ -526,7 +546,9 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
    signing, egress policies. Spike 6 on QA first.
 5. **Deployment.** Manifests in the deployments repo, including the
    wildcard route to the edge, the podCertificate volume, the operator's
-   SPIFFE ID in the router's `ingressAllowedSPIFFEIDs`, and the edge's
+   SPIFFE ID in the router's `ingressAllowedSPIFFEIDs`, `list` on pods in
+   the atelet namespace and network access to atelet's metrics port (CPU
+   checks), and the edge's
    Keycloak client with `--edge-callback-url` as a redirect URI; registration with
    `vice-operator-tool add`, last in priority or draining until it should
    take general traffic. The operator's Kubernetes RBAC: ConfigMaps and
@@ -547,10 +569,10 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
   de-database's job statuses, job-status-listener, app-exposer's reconciler
   mapping (`reconciler/reconciler.go`) and the UI.
 - The idle-suspend default, and whether apps can opt out.
-- Idle suspend judges by traffic only: a long computation with the browser
-  closed looks idle and gets suspended mid-run. Counting CPU use from the
-  actor (if Substrate exposes it) or letting users pin an analysis may be
-  needed.
+- Idle suspend's CPU threshold: 5% of the limit is a guess; check it
+  against real JupyterLab and RStudio sessions with the per-app traffic rules.
+  A computation that waits on I/O at low CPU still looks idle; letting users
+  pin an analysis may be needed.
 - Whether a `CRASHED` analysis should offer the user a "restore to last
   suspend" button rather than failing.
 - Worker pool shapes for production, and how many of each.

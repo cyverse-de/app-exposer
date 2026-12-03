@@ -20,6 +20,7 @@ import (
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorauth"
 	"github.com/cyverse-de/app-exposer/substrate-operator/ate"
+	"github.com/cyverse-de/app-exposer/substrate-operator/cpustats"
 	"github.com/cyverse-de/app-exposer/substrate-operator/images"
 	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
@@ -63,6 +64,7 @@ func run() error {
 		listenerURL      string
 		lease            jobstatus.LeaseConfig
 		flushInterval    time.Duration
+		cpuCfg           cpustats.Config
 		edgeFlags        edgeFlags
 	)
 	flag.IntVar(&port, "port", 60001, "Listen port for the operator API")
@@ -85,6 +87,12 @@ func run() error {
 	flag.DurationVar(&cfg.PendingResumeAfter, "pending-resume-after", 2*time.Minute, "How long an analysis may wait for its first resume before the leader starts it again")
 	flag.DurationVar(&pollInterval, "poll-interval", 5*time.Second, "How often to refresh analysis state from Substrate")
 	flag.DurationVar(&cfg.DefaultIdleTimeout, "default-idle-timeout", time.Minute, "Suspend analyses whose spec sets no idle timeout after this long without user traffic; 0 never does")
+	flag.Float64Var(&cfg.IdleCPUPercent, "idle-cpu-percent", 5, "Suspend an analysis without traffic only if its CPU use is at most this percentage of its CPU limit; 0 judges by traffic alone")
+	flag.StringVar(&cpuCfg.Namespace, "atelet-namespace", "ate-system", "Namespace of the atelet pods whose metrics give analysis CPU use")
+	flag.StringVar(&cpuCfg.Selector, "atelet-selector", "app=atelet", "Label selector for the atelet pods")
+	flag.IntVar(&cpuCfg.Port, "atelet-metrics-port", 9090, "atelet's Prometheus metrics port")
+	flag.DurationVar(&cpuCfg.Interval, "cpu-sample-interval", 30*time.Second, "How often the leader reads analysis CPU use from the atelets")
+	flag.DurationVar(&cpuCfg.Window, "cpu-window", 2*time.Minute, "Shortest span CPU use is averaged over; it must cover two of atelet's samples, which come once a minute by default")
 	flag.DurationVar(&flushInterval, "activity-flush-interval", state.DefaultActivityFlushInterval, "How often each replica shares its analysis traffic with the leader through the analysis records")
 	flag.StringVar(&listenerURL, "status-listener-url", "", "Base URL of job-status-listener; empty disables status publishing, leaving app-exposer's reconciler as the only status source")
 	flag.StringVar(&lease.Namespace, "status-lease-namespace", "", "Namespace for the leader-election Lease (defaults to --namespace)")
@@ -125,7 +133,16 @@ func run() error {
 	control := ateapi.NewControlClient(conn)
 	records := store.NewConfigMaps(k8s, namespace)
 	cache, leader, activity := state.NewCache(), &state.Leader{}, state.NewActivity(records, flushInterval)
-	op, err := substrateop.New(substrateop.Deps{ATE: control, Records: records, Kube: k8s, Pin: images.Pin, Cache: cache, Leader: leader, Activity: activity}, cfg)
+	deps := substrateop.Deps{ATE: control, Records: records, Kube: k8s, Pin: images.Pin, Cache: cache, Leader: leader, Activity: activity}
+	if cfg.IdleCPUPercent > 0 {
+		sampler, err := cpustats.NewSampler(k8s, cpuCfg)
+		if err != nil {
+			return err
+		}
+		go sampler.Run(ctx, func() bool { leading, _ := leader.Leading(); return leading })
+		deps.CPU = sampler
+	}
+	op, err := substrateop.New(deps, cfg)
 	if err != nil {
 		return err
 	}
