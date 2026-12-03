@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"strings"
 
 	"github.com/cyverse-de/app-exposer/constants"
 )
@@ -125,7 +126,9 @@ type ContainerSpec struct {
 	UID        int    `json:"uid"`
 	Ports      []int  `json:"ports,omitempty"`
 	EntryPoint string `json:"entryPoint,omitempty"`
-	WorkingDir string `json:"workingDir,omitempty"` // empty means use the image's WORKDIR
+	// WorkingDir is required for agents, as the image's WORKDIR; for vice,
+	// empty means the image's WORKDIR.
+	WorkingDir string `json:"workingDir,omitempty"`
 	// Digest pins the image, e.g. "sha256:…". Agents require it; vice-operator
 	// ignores it.
 	Digest    string   `json:"digest,omitempty"`
@@ -201,6 +204,12 @@ func (s *AnalysisSpec) Validate() error {
 	if s.Suspend != nil && s.Suspend.IdleTimeoutSeconds < 0 {
 		return fmt.Errorf("suspend.idleTimeoutSeconds must not be negative")
 	}
+	return s.ValidateKind()
+}
+
+// ValidateKind checks only the rules of the spec's kind, which app-exposer
+// enforces before choosing an operator; Validate includes them.
+func (s *AnalysisSpec) ValidateKind() error {
 	switch s.AnalysisKind() {
 	case AnalysisKindVICE:
 		return nil
@@ -224,12 +233,16 @@ func (s *AnalysisSpec) AnalysisKind() AnalysisKind {
 // directory is mounted. That the directory matches the image is checked when
 // the image is integrated.
 func (s *AnalysisSpec) validateAgent() error {
+	if strings.Contains(s.Container.Image, "@") {
+		return fmt.Errorf("an agent's container.image must not carry a digest; put it in container.digest, not %q", s.Container.Image)
+	}
 	if !digestPattern.MatchString(s.Container.Digest) {
 		return fmt.Errorf("an agent's container.digest must be a sha256 digest, not %q", s.Container.Digest)
 	}
+	// The directory is a mount path as given, so it must already be clean.
 	dir := s.Container.WorkingDir
-	if !path.IsAbs(dir) || path.Clean(dir) == "/" {
-		return fmt.Errorf("an agent's container.workingDir must be an absolute path other than /, not %q", dir)
+	if !path.IsAbs(dir) || dir != path.Clean(dir) || dir == "/" {
+		return fmt.Errorf("an agent's container.workingDir must be a clean absolute path other than /, not %q", dir)
 	}
 	return nil
 }
@@ -255,12 +268,21 @@ func (s *AnalysisSpec) RequestedGPUModels() []string {
 	return s.GPU.Models
 }
 
+// UnsupportedKind names the spec's kind when f doesn't run it, or returns "".
+// Pass zero Features for an operator that predates /v1/info.
+func (s *AnalysisSpec) UnsupportedKind(f Features) string {
+	if k := s.AnalysisKind(); !f.SupportsKind(k) {
+		return "analysis kind " + string(k)
+	}
+	return ""
+}
+
 // UnsupportedFeature returns the name of the first feature the spec needs that
 // f does not provide, or "" when f can run the spec. Operators use it to
 // reject a launch with 422, and the scheduler uses it to skip operators.
 func (s *AnalysisSpec) UnsupportedFeature(f Features) string {
-	if k := s.AnalysisKind(); !f.SupportsKind(k) {
-		return "analysis kind " + string(k)
+	if k := s.UnsupportedKind(f); k != "" {
+		return k
 	}
 	if s.GPU != nil && !f.GPU {
 		return "gpu"

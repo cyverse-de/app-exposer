@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"sync"
@@ -78,9 +79,9 @@ var (
 	// tell "wrong vendor" apart from "right vendor, wrong model".
 	ErrNoCompatibleModel = errors.New("no operator advertises a compatible GPU model")
 
-	// ErrNoCapableOperator means every v1 operator that could otherwise take
-	// the analysis lacks a feature or spec version it needs (see
-	// opapi.AnalysisSpec.UnsupportedFeature).
+	// ErrNoCapableOperator means every operator that could otherwise take the
+	// analysis lacks a feature, kind or spec version it needs (see
+	// opapi.AnalysisSpec.UnsupportedFeature), or refused it with a 422.
 	ErrNoCapableOperator = errors.New("no operator supports the features the analysis needs")
 )
 
@@ -190,15 +191,17 @@ func (s *Scheduler) LaunchAnalysis(ctx context.Context, bundle *AnalysisBundle) 
 // the wire format per operator: a v1 operator, or a legacy one whose advertised
 // SpecVersion covers the spec, receives the spec (operator-side construction);
 // an older, spec-unaware operator receives a legacy AnalysisBundle instead.
-// v1 operators lacking a feature the spec needs are skipped. legacyBundle
+// Operators lacking a feature or the kind the spec needs are skipped; legacy
+// operators run vice analyses only. legacyBundle
 // builds that bundle on demand and is only called when a spec-unaware operator
 // is actually selected, so the common all-spec-aware path never pays to build
 // it. GPU vendor/model matching reads the spec directly rather than parsing a
 // built Deployment.
 func (s *Scheduler) LaunchAnalysisSpec(ctx context.Context, spec *VICESpec, legacyBundle func() (*AnalysisBundle, error)) (uuid.UUID, string, error) {
-	// Operators check too, but a spec that can't run anywhere shouldn't be
-	// offered to each in turn.
-	if err := spec.Validate(); err != nil {
+	// Operators check the whole spec; checking its kind's rules here keeps an
+	// agent that can't run anywhere from being offered to each in turn, while
+	// leaving vice specs to the legacy-bundle fallback as before.
+	if err := spec.ValidateKind(); err != nil {
 		return uuid.Nil, "", fmt.Errorf("analysis %s has an invalid spec: %w", spec.AnalysisID, err)
 	}
 	return s.launchOnFirstCapable(ctx, spec.AnalysisID, spec.RequestedGPUVendor(), spec.RequestedGPUModels(), spec,
@@ -283,7 +286,7 @@ func (s *Scheduler) launchOnFirstCapable(
 			continue
 		}
 
-		// Skip v1 operators that can't build the spec. Unlike the legacy
+		// Skip operators that can't build the spec. Unlike the legacy
 		// vendor gate below, this rejects GPU work on an operator that
 		// advertises no GPU support instead of treating it as compatible.
 		if spec != nil {
@@ -324,6 +327,11 @@ func (s *Scheduler) launchOnFirstCapable(
 			if errors.Is(err, ErrCapacityExhausted) {
 				// Race condition: capacity was available but filled before our launch.
 				log.Infof("operator %s returned 409, trying next; this usually means it reached capacity after the check but before our job was submitted", op.Name())
+				continue
+			}
+			if se := (*HTTPStatusError)(nil); errors.As(err, &se) && se.StatusCode == http.StatusUnprocessableEntity {
+				featureMismatches++
+				log.Infof("operator %s refused analysis %s as unsupported, trying next; its cached /v1/info probably predates an upgrade: %s", op.Name(), analysisID, se.Body)
 				continue
 			}
 			if isTransientLaunchError(err) {
@@ -393,19 +401,19 @@ func (s *Scheduler) launchOnFirstCapable(
 }
 
 // unsupportedBy names what an operator is missing to run spec, or "" when it
-// can. A legacy operator, with no feature list, runs vice analyses only, and
-// is otherwise assumed capable. vice-operator
-// still accepts legacy bundles, so a missing spec version only disqualifies
-// other kinds; that keeps vice-operator's --disable-spec-launch rollback
-// working. Capacity has already resolved the operator's info, so the lookup
-// is a cache hit.
+// can. A legacy operator, with no feature list, runs vice analyses only and
+// is otherwise assumed capable; one whose info can't be read is left to the
+// launch, which reports the failure. vice-operator still accepts legacy
+// bundles, so a missing spec version only disqualifies other operator kinds;
+// that keeps vice-operator's --disable-spec-launch rollback working. Capacity
+// has already resolved the operator's info, so the lookup is a cache hit.
 func unsupportedBy(ctx context.Context, op *Client, spec *VICESpec) string {
 	info, err := op.Info(ctx)
-	if err != nil || info == nil {
-		if k := spec.AnalysisKind(); !(opapi.Features{}).SupportsKind(k) {
-			return "analysis kind " + string(k)
-		}
+	if err != nil {
 		return ""
+	}
+	if info == nil {
+		return spec.UnsupportedKind(opapi.Features{})
 	}
 	if !info.SupportsSpecVersion(spec.SpecVersion) && info.OperatorKind != opapi.OperatorKindVICE {
 		return fmt.Sprintf("spec version %d", spec.SpecVersion)

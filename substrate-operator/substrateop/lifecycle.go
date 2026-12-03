@@ -61,9 +61,14 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	})); err != nil {
 		return ateError(err, "creating the user's atespace")
 	}
-	if err := ignoreExists(o.ate.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{
-		ActorTemplate: o.actorTemplate(&spec, rec),
-	})); err != nil {
+	tmpl := o.actorTemplate(&spec, rec)
+	_, err = o.ate.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: tmpl})
+	switch {
+	case status.Code(err) == codes.AlreadyExists:
+		if err := o.checkRetriedTemplate(ctx, tmpl); err != nil {
+			return err
+		}
+	case err != nil:
 		return ateError(err, "creating the actor template")
 	}
 	// The record goes in before the actor, so a delete can always find what
@@ -108,6 +113,24 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	// The analysis exists now, so the launch reports success even if the
 	// describe failed: a 5xx would send the scheduler to another operator.
 	return c.JSON(http.StatusCreated, o.describe(rec, actor))
+}
+
+// checkRetriedTemplate refuses a retried launch whose image differs from the
+// one its first attempt created the template with: templates are immutable,
+// so the actor would silently run the old image.
+func (o *Operator) checkRetriedTemplate(ctx context.Context, want *ateapi.ActorTemplate) error {
+	m := want.GetMetadata()
+	got, err := o.ate.GetActorTemplate(ctx, &ateapi.GetActorTemplateRequest{
+		ActorTemplate: &ateapi.ObjectRef{Atespace: m.GetAtespace(), Name: m.GetName()},
+	})
+	if err != nil {
+		return ateError(err, "reading the existing actor template")
+	}
+	have, wantImage := got.GetContainers()[0].GetImage(), want.GetContainers()[0].GetImage()
+	if have != wantImage {
+		return echo.NewHTTPError(http.StatusConflict, fmt.Sprintf("the analysis was first launched with image %s; delete it to launch %s", have, wantImage))
+	}
+	return nil
 }
 
 // undoLaunch deletes what a failed launch left, even if the request is gone.

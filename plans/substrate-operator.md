@@ -242,15 +242,22 @@ The spec's `kind` says what an analysis is: `vice` (the default when empty)
 or `agent`. Each operator lists the kinds it runs in `features.analysisKinds`
 (vice-operator `vice`, substrate-operator `agent`; an operator without the
 list runs `vice` only), and app-exposer's scheduler sends an analysis only to
-operators that run its kind. `AnalysisSpec.Validate`, called by app-exposer
-before scheduling and by every operator at launch, requires of an agent:
-- `container.digest`, a `sha256:` digest. The operator runs `image@digest`
-  and never reads a registry, so it needs no registry credentials.
-  vice-operator ignores the field.
-- `container.workingDir`, an absolute path other than `/`. Substrate starts
+operators that run its kind. An operator that refuses a launch with 422
+anyway, as one upgraded since app-exposer last read its info would, is
+skipped like one lacking a feature. `AnalysisSpec.ValidateKind`, called by
+app-exposer before scheduling and (through `Validate`) by every operator at
+launch, requires of an agent:
+- `container.digest`, a `sha256:` digest, with `container.image` carrying
+  none. The operator runs `image@digest` and never reads a registry, so it
+  needs no registry credentials. vice-operator ignores the field.
+- `container.workingDir`, a clean absolute path other than `/`. Substrate starts
   the app in its image's `WORKDIR` and can't change that, so the operator
   mounts the durable working directory at this path and relies on it being
   the image's `WORKDIR`.
+
+A retried launch whose template already exists must name the same image, or
+it gets a 409: templates are immutable, so it would otherwise run the first
+attempt's image.
 
 Outside these repos, and not yet done:
 - **Integration** must check that an agent image's `WORKDIR` matches the

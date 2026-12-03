@@ -102,9 +102,6 @@ func (o *Operator) HandleLaunchV1(c echo.Context) error {
 	if err := c.Bind(&spec); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
-	if f := spec.UnsupportedFeature(o.features()); f != "" {
-		return echo.NewHTTPError(http.StatusUnprocessableEntity, "this operator does not support "+f+", which the analysis needs")
-	}
 	if err := o.launchFromSpec(ctx, &spec); err != nil {
 		return err
 	}

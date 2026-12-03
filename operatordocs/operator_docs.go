@@ -3040,7 +3040,7 @@ const docTemplateoperator = `{
                     "type": "integer"
                 },
                 "workingDir": {
-                    "description": "empty means use the image's WORKDIR",
+                    "description": "WorkingDir is required for agents, as the image's WORKDIR; for vice,\nempty means the image's WORKDIR.",
                     "type": "string"
                 }
             }

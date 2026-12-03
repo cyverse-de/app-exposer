@@ -519,7 +519,10 @@ components:
       type: object
       required: [image, ports]
       properties:
-        image: { type: string, minLength: 1 }
+        image:
+          type: string
+          minLength: 1
+          description: The repository, without a tag or digest for agents.
         tag: { type: string }
         uid: { type: integer }
         ports:
@@ -529,7 +532,7 @@ components:
         entryPoint: { type: string }
         workingDir:
           type: string
-          description: Required for agents, as an absolute path other than /; it must be the image's WORKDIR.
+          description: Required for agents, as a clean absolute path other than / that is the image's WORKDIR. For vice, empty means the image's WORKDIR.
         digest:
           type: string
           pattern: "^sha256:[0-9a-f]{64}$"

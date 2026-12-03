@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +23,9 @@ type v1Server struct {
 	server *httptest.Server
 	mu     sync.Mutex
 	hits   []string // "METHOD path?query"
+	// refuseLaunch makes POST /v1/analyses answer 422, as an operator does
+	// for a spec it can't run.
+	refuseLaunch bool
 }
 
 func (s *v1Server) record(r *http.Request) {
@@ -58,7 +61,13 @@ func newV1Server(t *testing.T, info opapi.Info) *v1Server {
 	mux.HandleFunc("GET /v1/capacity", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, opapi.Capacity{MaxAnalyses: 10, AvailableSlots: 5})
 	})
-	mux.HandleFunc("POST /v1/analyses", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 201, analysis) })
+	mux.HandleFunc("POST /v1/analyses", func(w http.ResponseWriter, _ *http.Request) {
+		if s.refuseLaunch {
+			writeJSON(w, http.StatusUnprocessableEntity, opapi.ErrorResponse{Message: "this operator does not support analysis kind vice"})
+			return
+		}
+		writeJSON(w, 201, analysis)
+	})
 	mux.HandleFunc("GET /v1/analyses", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, opapi.AnalysisList{Analyses: []opapi.Analysis{analysis}})
 	})
@@ -307,7 +316,7 @@ func TestSchedulerV1FeatureGating(t *testing.T) {
 	agentSpec := func(mutate func(*VICESpec)) *VICESpec {
 		s := launchSpec()
 		s.Kind = opapi.AnalysisKindAgent
-		s.Container.Digest = "sha256:" + strings.Repeat("a", 64)
+		s.Container.Digest = testDigest
 		s.Container.WorkingDir = "/home/agent"
 		mutate(s)
 		return s
@@ -428,6 +437,28 @@ func TestSchedulerV1FeatureGating(t *testing.T) {
 			assert.Equal(t, tt.wantName, name)
 		})
 	}
+}
+
+// TestSchedulerSkipsAnOperatorThatRefusesTheSpec covers an operator whose
+// cached info is stale, e.g. upgraded since the scheduler read it.
+func TestSchedulerSkipsAnOperatorThatRefusesTheSpec(t *testing.T) {
+	stale := newV1Server(t, substrateInfo())
+	stale.refuseLaunch = true
+	ok := newV1Server(t, viceInfo(opapi.Features{FileTransfers: true}))
+	scheduler := schedulerWithConfigs(t, []OperatorConfig{{Name: "stale", URL: stale.server.URL}, {Name: "vice", URL: ok.server.URL}})
+
+	_, name, err := scheduler.LaunchAnalysisSpec(context.Background(), launchSpec(), func() (*AnalysisBundle, error) {
+		return nil, fmt.Errorf("no legacy bundle expected")
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "vice", name)
+
+	// With nowhere else to go, the refusal is reported as a capability gap.
+	only := schedulerWithConfigs(t, []OperatorConfig{{Name: "stale", URL: stale.server.URL}})
+	_, _, err = only.LaunchAnalysisSpec(context.Background(), launchSpec(), func() (*AnalysisBundle, error) {
+		return nil, fmt.Errorf("no legacy bundle expected")
+	})
+	require.ErrorIs(t, err, ErrNoCapableOperator)
 }
 
 func TestAnalysesFromResourceInfo(t *testing.T) {

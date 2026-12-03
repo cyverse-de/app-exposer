@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 
 	"github.com/cyverse-de/app-exposer/constants"
 	"github.com/cyverse-de/app-exposer/operatorclient"
@@ -133,6 +136,16 @@ func TestHandleLaunchSpecValidation(t *testing.T) {
 			mutate:     func(s *operatorclient.VICESpec) { s.SpecVersion = operatorclient.CurrentVICESpecVersion + 1 },
 			maxSlots:   10,
 			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "an agent is refused",
+			mutate: func(s *operatorclient.VICESpec) {
+				s.Kind = opapi.AnalysisKindAgent
+				s.Container.Digest = "sha256:" + strings.Repeat("0", 64)
+				s.Container.WorkingDir = "/home/agent"
+			},
+			maxSlots:   10,
+			wantStatus: http.StatusUnprocessableEntity,
 		},
 		{
 			name:     "at capacity",

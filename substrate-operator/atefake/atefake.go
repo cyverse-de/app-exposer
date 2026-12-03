@@ -100,6 +100,17 @@ func (f *Control) CreateAtespace(_ context.Context, r *ateapi.CreateAtespaceRequ
 	return r.GetAtespace(), nil
 }
 
+func (f *Control) GetActorTemplate(_ context.Context, r *ateapi.GetActorTemplateRequest, _ ...grpc.CallOption) (*ateapi.ActorTemplate, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := key(r.GetActorTemplate().GetAtespace(), r.GetActorTemplate().GetName())
+	t, ok := f.templates[k]
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "template %s not found", k)
+	}
+	return proto.CloneOf(t), nil
+}
+
 func (f *Control) CreateActorTemplate(_ context.Context, r *ateapi.CreateActorTemplateRequest, _ ...grpc.CallOption) (*ateapi.ActorTemplate, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

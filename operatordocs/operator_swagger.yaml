@@ -2158,7 +2158,9 @@ definitions:
       uid:
         type: integer
       workingDir:
-        description: empty means use the image's WORKDIR
+        description: |-
+          WorkingDir is required for agents, as the image's WORKDIR; for vice,
+          empty means the image's WORKDIR.
         type: string
     type: object
   v1.ContainerState:

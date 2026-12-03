@@ -498,6 +498,9 @@ func (o *Operator) launchFromSpec(ctx context.Context, spec *operatorclient.VICE
 	if err := spec.Validate(); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
+	if f := spec.UnsupportedFeature(o.features()); f != "" {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "this operator does not support "+f+", which the analysis needs")
+	}
 	// Reject specs newer than this operator can faithfully build. The scheduler
 	// should already have skipped us via the advertised SpecVersion; this is the
 	// defensive backstop, returning 400 so app-exposer fails fast rather than

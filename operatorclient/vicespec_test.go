@@ -31,11 +31,14 @@ func validVICESpec() VICESpec {
 	}
 }
 
-// agent makes a spec a valid agent before applying mutate.
-func agent(mutate func(*VICESpec)) func(*VICESpec) {
+// testDigest is a well-formed image digest for agent specs.
+var testDigest = "sha256:" + strings.Repeat("0", 64)
+
+// asAgent makes a spec a valid agent before applying mutate.
+func asAgent(mutate func(*VICESpec)) func(*VICESpec) {
 	return func(s *VICESpec) {
 		s.Kind = opapi.AnalysisKindAgent
-		s.Container.Digest = "sha256:" + strings.Repeat("0", 64)
+		s.Container.Digest = testDigest
 		s.Container.WorkingDir = "/home/agent"
 		mutate(s)
 	}
@@ -63,17 +66,23 @@ func TestVICESpecValidate(t *testing.T) {
 		{name: "no ports", mutate: func(s *VICESpec) { s.Container.Ports = nil }, wantErr: "container must expose at least one port"},
 		{name: "vice ignores the digest", mutate: func(s *VICESpec) { s.Container.Digest = "not-a-digest" }},
 		{name: "unknown kind", mutate: func(s *VICESpec) { s.Kind = "batch" }, wantErr: `unknown analysis kind "batch"`},
-		{name: "valid agent", mutate: agent(func(*VICESpec) {})},
-		{name: "agent without a digest", mutate: agent(func(s *VICESpec) { s.Container.Digest = "" }),
+		{name: "valid agent", mutate: asAgent(func(*VICESpec) {})},
+		{name: "agent without a digest", mutate: asAgent(func(s *VICESpec) { s.Container.Digest = "" }),
 			wantErr: `an agent's container.digest must be a sha256 digest, not ""`},
-		{name: "agent with a tag for a digest", mutate: agent(func(s *VICESpec) { s.Container.Digest = "latest" }),
+		{name: "agent with a tag for a digest", mutate: asAgent(func(s *VICESpec) { s.Container.Digest = "latest" }),
 			wantErr: `an agent's container.digest must be a sha256 digest, not "latest"`},
-		{name: "agent without a working directory", mutate: agent(func(s *VICESpec) { s.Container.WorkingDir = "" }),
-			wantErr: `an agent's container.workingDir must be an absolute path other than /, not ""`},
-		{name: "agent with a relative working directory", mutate: agent(func(s *VICESpec) { s.Container.WorkingDir = "work" }),
-			wantErr: `an agent's container.workingDir must be an absolute path other than /, not "work"`},
-		{name: "agent working in /", mutate: agent(func(s *VICESpec) { s.Container.WorkingDir = "//" }),
-			wantErr: `an agent's container.workingDir must be an absolute path other than /, not "//"`},
+		{name: "agent without a working directory", mutate: asAgent(func(s *VICESpec) { s.Container.WorkingDir = "" }),
+			wantErr: `an agent's container.workingDir must be a clean absolute path other than /, not ""`},
+		{name: "agent with a relative working directory", mutate: asAgent(func(s *VICESpec) { s.Container.WorkingDir = "work" }),
+			wantErr: `an agent's container.workingDir must be a clean absolute path other than /, not "work"`},
+		{name: "agent working in /", mutate: asAgent(func(s *VICESpec) { s.Container.WorkingDir = "/" }),
+			wantErr: `an agent's container.workingDir must be a clean absolute path other than /, not "/"`},
+		{name: "agent working directory with a trailing slash", mutate: asAgent(func(s *VICESpec) { s.Container.WorkingDir = "/home/agent/" }),
+			wantErr: `an agent's container.workingDir must be a clean absolute path other than /, not "/home/agent/"`},
+		{name: "agent working directory with ..", mutate: asAgent(func(s *VICESpec) { s.Container.WorkingDir = "/home/agent/../etc" }),
+			wantErr: `an agent's container.workingDir must be a clean absolute path other than /, not "/home/agent/../etc"`},
+		{name: "agent image that carries a digest", mutate: asAgent(func(s *VICESpec) { s.Container.Image = "cyverse/agent@" + testDigest }),
+			wantErr: `an agent's container.image must not carry a digest; put it in container.digest, not "cyverse/agent@` + testDigest + `"`},
 	}
 
 	for _, tt := range tests {
