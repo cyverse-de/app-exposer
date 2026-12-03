@@ -10,9 +10,92 @@ vice-operator:
 - **Stronger isolation.** Each analysis runs in its own gVisor sandbox or
   microVM, not a container on a shared kernel.
 
-This document is the implementation plan. It starts with the results of the
-C0 spikes, which were run on the local single-node k0s Substrate v1.0.0
-cluster, because several of them changed the design.
+This document is the implementation plan. It starts with how an agent
+differs from a VICE app, then the results of the C0 spikes, which were run on
+the local single-node k0s Substrate v1.0.0 cluster, because several of them
+changed the design.
+
+## How an agent differs from a VICE app
+
+A summary for app integrators and user documentation; the sections linked
+give the details.
+
+**Launching and placement**
+- The spec sets `kind: agent`; empty means `vice`. Agents run only on
+  substrate-operator, which runs nothing else. Each operator refuses the
+  other kind with 422, and app-exposer sends a kind only to operators that
+  run it ([Agents](#agents)).
+- The DE can't launch agents yet. It doesn't record an app's kind or image
+  digest, so app-exposer builds every spec as `vice`; for now agents are
+  launched through substrate-operator's API directly.
+- No GPUs, Data Store mount or image cache. A spec asking for a GPU gets 422.
+- Each agent runs in its own gVisor sandbox or microVM, not a container on a
+  shared kernel.
+
+**Image**
+- Pinned by digest: `container.digest` must be a `sha256:` digest, and
+  `container.image` must not carry one. The operator runs `image@digest` and
+  ignores the tag; vice-operator uses `image:tag` and ignores the digest.
+- The operator never reads a registry at launch, so it needs no registry
+  credentials.
+- `container.uid` is ignored; the image's `USER` applies, since Substrate has
+  no run-as setting.
+
+**Working directory**
+- Required: `container.workingDir` must be a clean absolute path (no `..`,
+  no trailing `/`) other than `/`. For VICE it's optional, and empty means
+  the image's `WORKDIR`.
+- It must be the image's `WORKDIR`. Substrate always starts the app there,
+  and the operator mounts the durable working directory at the spec's path;
+  a mismatch starts the app outside it, silently, and its work isn't kept
+  across suspends. Nothing checks this at launch; integration is meant to.
+- The image must leave that directory empty, since the durable dir hides
+  whatever is there.
+
+**Files: no automatic input or output** ([Files](#files))
+- No input staging: a launch with inputs gets 422, and
+  `download-input-files` and `save-output-files` answer 501.
+- No output upload: save-and-exit, and expiry, just delete the analysis.
+  Whatever the user didn't copy out is lost, which the DE's expiry warnings
+  need to say for agents.
+- Users move files themselves: through the app's UI (JupyterLab's file
+  browser, RStudio's Files pane); from public URLs with `curl`, `pip` or
+  `git clone`; or to and from the Data Store over HTTPS (WebDAV, or terrain
+  with a token), which puts the user's credential in the sandbox. The last
+  two need egress. iCommands and gocommands never work, since port 1247 is
+  never reachable.
+
+**Network egress** ([Files](#files))
+- Off by default: without `allowHTTPEgress` the agent reaches nothing, and
+  DNS doesn't resolve.
+- `allowHTTPEgress` allows HTTP to any host on 80 and TLS passthrough on
+  443, and nothing else: no SSH, git over SSH, database protocols, outbound
+  WebSockets or iRODS.
+- Nothing sets the flag yet; whether users or apps choose it is open.
+
+**Suspend and resume** ([Idle suspend](#idle-suspend), [Storage](#storage))
+- An agent with no user traffic for its idle timeout
+  (`suspend.idleTimeoutSeconds`, or the operator's default) and CPU use at
+  most 5% of its limit is suspended: memory and working directory are
+  snapshotted, and it uses no compute. A long computation with the browser
+  closed keeps running. A forgotten tab whose app polls also keeps it
+  running, until per-app rules for which requests to ignore exist.
+- A browser visit resumes it behind a loading page. Background requests get
+  503 and don't wake it.
+- After the suspend retention (7 days by default), save-and-exit runs, which
+  for an agent means deletion.
+- The working directory has no size limit yet, and every suspend uploads it
+  with the memory.
+
+**Runtime behaviour**
+- Exceeding the memory limit crashes the whole agent. On VICE the OOM killer
+  usually takes one process, such as a Jupyter kernel, and the app survives.
+- The operator's edge proxy does the Keycloak login and allowed-users check,
+  so no vice-proxy runs in the sandbox. It strips the DE's session cookies
+  before requests reach the app, and passes the app's own OAuth callbacks
+  through ([The edge proxy](#the-edge-proxy)).
+- A retried launch of the same analysis must build the same template, or it
+  gets 400 ([Agents](#agents)).
 
 ## C0 spike results
 
