@@ -89,7 +89,7 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	// has no egress at all.
 	if err := ignoreExists(o.ate.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{
 		Actor:        ref,
-		EgressPolicy: o.egressPolicy(rec),
+		EgressPolicy: egressPolicy(rec),
 	})); err != nil {
 		return ateError(err, "creating the actor's egress policy")
 	}
@@ -132,12 +132,6 @@ func (o *Operator) launchRecord(ctx context.Context, spec *opapi.AnalysisSpec) (
 		AllowedUsers: []string{owner},
 		Resources:    o.grantedResources(spec.Resources),
 		AppPort:      spec.Container.Ports[0],
-		Data: store.Data{
-			Inputs:       spec.InputPathListPaths,
-			OutputDir:    spec.OutputDirectory,
-			Excludes:     spec.ExcludeArguments,
-			FileMetadata: spec.FileMetadata,
-		},
 	}
 	if spec.Suspend != nil {
 		rec.IdleTimeoutSeconds = &spec.Suspend.IdleTimeoutSeconds
@@ -263,7 +257,7 @@ func (o *Operator) ResumeInBackground(rec *store.Record) {
 		return
 	}
 	r := *rec
-	o.background("resuming analysis "+string(r.AnalysisID), o.cfg.ResumeTimeout, func(ctx context.Context) error {
+	o.background("resuming analysis "+string(r.AnalysisID), func(ctx context.Context) error {
 		defer o.resuming.Delete(r.AnalysisID)
 		resp, err := o.ate.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: actorRef(&r)})
 		if err != nil {

@@ -8,7 +8,7 @@ build-flags := ""
 
 default: build
 
-build: docs operator-docs app-exposer vice-operator vice-operator-tool substrate-operator vice-transfers vice-operator-token workflow-builder vice-export vice-import vice-launch vice-list vice-bundle vice-userid
+build: docs operator-docs app-exposer vice-operator vice-operator-tool substrate-operator vice-operator-token workflow-builder vice-export vice-import vice-launch vice-list vice-bundle vice-userid
 
 build-image:
     {{ container-runtime }} build -f {{ build-context}}/{{ dockerfile }} -t {{ image-name }}:{{ tag }} --platform {{ platform }} {{ build-flags }} {{ build-context}}
@@ -67,9 +67,6 @@ vice-operator-tool:
 # substrate-operator is a nested module, so it builds from its own directory.
 substrate-operator:
     cd substrate-operator && go build -o ../bin/substrate-operator .
-
-vice-transfers:
-    cd substrate-operator && go build -o ../bin/vice-transfers ./cmd/vice-transfers
 
 vice-operator-token:
     go build -o bin/vice-operator-token cmd/vice-operator-token/*.go

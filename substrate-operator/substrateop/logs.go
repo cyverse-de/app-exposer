@@ -18,6 +18,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// transfersContainerName is the v1 transfers component's container.
+// substrate-operator's analyses have none, so the component has no lines.
+const transfersContainerName = "transfers"
+
 // maxLogLine bounds one worker log line; Substrate wraps each actor line in
 // JSON, so this is a little more than the actor's own longest line. Longer
 // lines are skipped rather than failing the request.

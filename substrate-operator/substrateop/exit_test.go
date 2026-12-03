@@ -1,0 +1,48 @@
+package substrateop
+
+import (
+	"net/http"
+	"testing"
+
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
+	"github.com/cyverse-de/app-exposer/substrate-operator/atefake"
+	"github.com/cyverse-de/app-exposer/substrate-operator/naming"
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+)
+
+func TestNoFileTransfers(t *testing.T) {
+	ate := atefake.New(testWorker())
+	op := newTestOperator(t, ate)
+	spec := testSpec("exit-1")
+	path := "/analyses/" + string(spec.AnalysisID)
+	withInputs := testSpec("inputs-1")
+	withInputs.Inputs = []opapi.InputSpec{{IRODSPath: "/iplant/home/ipcdev/in.txt", Type: "fileinput"}}
+
+	steps := []struct {
+		name   string
+		method string
+		path   string
+		body   any
+		want   int
+	}{
+		{"a launch with inputs is refused", http.MethodPost, "/analyses", withInputs, http.StatusUnprocessableEntity},
+		{"a launch without inputs", http.MethodPost, "/analyses", spec, http.StatusCreated},
+		{"download-input-files", http.MethodPost, path + opapi.RouteDownloadInputFiles, nil, http.StatusNotImplemented},
+		{"save-output-files", http.MethodPost, path + opapi.RouteSaveOutputFiles, nil, http.StatusNotImplemented},
+		{"save-and-exit deletes", http.MethodPost, path + opapi.RouteSaveAndExit, nil, http.StatusAccepted},
+		{"save-and-exit again", http.MethodPost, path + opapi.RouteSaveAndExit, nil, http.StatusNotFound},
+	}
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			if code, body := request(t, op.e, s.method, s.path, s.body); code != s.want {
+				t.Fatalf("status %d, want %d; body %s", code, s.want, body)
+			}
+			if s.want == http.StatusCreated {
+				waitForState(t, ate, spec, ateapi.ActorState_ACTOR_STATE_RUNNING)
+			}
+		})
+	}
+	if ate.Actor(naming.Atespace(spec.UserID), naming.Actor(string(spec.ExternalID))) != nil {
+		t.Error("save-and-exit left the actor behind")
+	}
+}

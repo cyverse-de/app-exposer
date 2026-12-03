@@ -3,7 +3,6 @@ package common
 import (
 	"io"
 	"net/http"
-	"strings"
 )
 
 // LogClose closes c and logs any error at warn level with the supplied label
@@ -23,13 +22,4 @@ func CloseBody(resp *http.Response) {
 		return
 	}
 	LogClose("response body", resp.Body)
-}
-
-// ErrorDetail returns the start of an error response's body, for messages.
-func ErrorDetail(resp *http.Response) string {
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 512))
-	if err != nil {
-		return "(the body couldn't be read: " + err.Error() + ")"
-	}
-	return strings.TrimSpace(string(b))
 }

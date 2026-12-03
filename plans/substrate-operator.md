@@ -22,7 +22,7 @@ cluster, because several of them changed the design.
 | 3 | How does a multi-GB `durable_dir` behave?                                   | No quota; copied in full into every snapshot. See below
 | 4 | Can a Go client outside the Substrate module drive the API with a SA token? | Yes. See [Talking to Substrate](#talking-to-substrate)
 | 5 | Can the operator reach actors through the router over mTLS?                 | Yes, with a projected `podCertificate` volume; cert-manager isn't needed
-| 6 | Terrain throughput for a 1 GB file with a locally signed DE JWT             | Deferred: no terrain or iRODS in the local cluster
+| 6 | Terrain throughput for a 1 GB file with a locally signed DE JWT             | Dropped with file transfers (2026-12-03)
 
 ### Suspend and resume costs
 
@@ -121,8 +121,6 @@ Packages, all under `substrate-operator/` (paths relative to it):
 | `images`             | Pinning image tags to digests
 | `state`              | The actor poller, the analysis cache, the Lease-elected status publisher
 | `edge`               | The edge proxy, loading page, activity tracking, idle suspend (phase 3)
-| `broker`             | The data broker: actor JWT in, DE JWT out, forwarding to terrain (phase 4)
-| `cmd/vice-transfers` | The in-sandbox transfers container (phase 4)
 
 The handlers use the generated `ateapi.ControlClient` interface directly;
 `atefake` implements the RPCs the operator calls and panics on any other, so
@@ -217,8 +215,6 @@ sockets may still have carried WebSocket pings from the Jupyter server, so a
 truly silent connection wasn't tested. Re-run this against the production
 router configuration, and with RStudio, before relying on it.
 
-The transfers container is reached the same way, on its own port.
-
 ## Analysis mapping
 
 | v1 concept         | Substrate object
@@ -228,7 +224,7 @@ The transfers container is reached the same way, on its own port.
 | `AnalysisSpec`     | ActorTemplate `t-<externalID>`, one per analysis, golden snapshot disabled
 | `spec.container`   | The `app` container; `image:tag` pinned to a digest at launch (`images.Resolve`)
 | Working directory  | A `durable_dir` volume at `spec.container.workingDir`, else the image's `WORKDIR`
-| Inputs and outputs | The `transfers` container (see [Data path](#data-path))
+| Inputs and outputs | None; users move their own files (see [Files](#files))
 | `spec.resources`   | `resources.limits`, clamped to the worker pool's per-worker size
 | `spec.gpu`         | Rejected with 422 (`features.gpu` is false)
 
@@ -243,10 +239,8 @@ image's `WORKDIR` still starts in the `WORKDIR`, outside its durable dir; the
 operator logs a warning at launch. If that turns up in practice, a small
 wrapper that changes directory and execs the entrypoint fixes it.
 
-Substrate has no init containers either, and the app isn't held until its
-inputs are staged: the transfers container downloads them while the app
-starts. JupyterLab and RStudio cope with files appearing late; an app that
-reads its inputs at startup would need a wrapper that waits.
+Substrate has no init containers either; with no inputs to stage, nothing
+needs one.
 
 Substrate resources carry no labels. The operator keeps one ConfigMap per
 analysis in its own namespace, named for the external ID and labeled like
@@ -295,8 +289,8 @@ worker's size.
 | `DELETE /analyses/{id}`                              | DeleteActor, then DeleteActorTemplate; `NotFound` is success
 | `POST …/suspend`                                     | SuspendActor, async
 | `POST …/resume`                                      | ResumeActor
-| `POST …/save-and-exit`                               | ResumeActor if suspended → transfers `/upload` → delete
-| `POST …/download-input-files`, `…/save-output-files` | ResumeActor if suspended → transfers
+| `POST …/save-and-exit`                               | Delete; there are no outputs to save
+| `POST …/download-input-files`, `…/save-output-files` | 501
 | `GET …/url-ready`                                    | The cache's `ready`
 | `GET …/logs`                                         | Worker pod logs for the actor, while it is running
 | `GET …/instances`                                    | One instance: the actor
@@ -483,76 +477,45 @@ worked out by watching real sessions; none of this was measured in C0.
 **Not implemented yet:** every app is in the fallback today, and WebSocket
 traffic is counted by bytes, so control frames such as pings count too.
 
-## Data path
+## Files
 
-No credential for the Data Store enters the sandbox.
+substrate-operator moves no files (decided 2026-12-03). Starting without an
+input-staging step gets users into their analyses sooner, and keeps the
+operator and the sandbox simpler. A data path may come back later; the
+design that was built and tested, then removed, is commit `b5368e2`
+(vice-transfers, a data broker on the edge authenticating actor JWTs, and
+terrain reached with operator-signed DE JWTs).
 
-- **`vice-transfers`** (`substrate-operator/cmd/vice-transfers`) is the
-  `transfers` container. It serves the sidecar protocol that
-  vice-file-transfers serves (`POST /download`, `POST /upload`, status by
-  UUID), now in the shared `filetransfer` package that both operators
-  drive. It stages the inputs as soon as it starts, alongside the app, and
-  uploads the working directory except the spec's excludes.
-- It runs as root and gives downloads to `spec.container.uid`. Substrate's
-  default capability set has neither `CHOWN` nor `DAC_OVERRIDE`, so the
-  container adds both: without `DAC_OVERRIDE` root can't write into the
-  app user's folders or read its private files for upload.
-- **The data broker** is served by the edge on the host of `--broker-url`.
-  vice-transfers sends a placeholder `Authorization` header; the actor's
-  egress policy has a rule for the broker host that replaces it with an
-  **actor JWT** (audience = the broker URL's origin). The broker verifies it
-  against the issuer's key set (`--actor-jwt-issuer`, `ate-idp-server`),
-  refuses `worker-for-actor` tokens, maps the actor to its analysis, and
-  allows reading only that analysis's inputs (files, or anything under an
-  input folder) and writing only under its output folder
-  (`brokerapi`: `/v1/manifest`, `/v1/inputs`, `/v1/outputs`).
-- The broker reaches terrain as the analysis's owner with a DE JWT
-  (`X-Iplant-De-Jwt`, RS256, 5-minute lifetime) signed with
-  `--terrain-jwt-key-file`. terrain accepts it once the public half is in
-  its `accepted_keys`. It uses `fileio/download`, `fileio/upload`,
-  `fileio/overwrite`, `filesystem/paged-directory`, `filesystem/exists`,
-  `filesystem/directories` and `filesystem/{id}/metadata/add` (the spec's
-  file metadata, as `irods-avus`). The broker uses terrain through the
-  `datastore.Store` interface, so a data-info/iRODS backend can replace it.
-- **The broker must be reachable over https with a public certificate.**
-  The egress gateway re-originates TLS trusting only the system roots
-  (`/etc/ssl/certs/ca-certificates.crt` in atenet-egress), so a name under
-  the analysis wildcard, e.g. `https://vice-data.cyverse.run`, fits. A
-  cleartext `http` broker URL works but sends the actor JWT unencrypted
-  between the gateway and the broker; the operator warns.
-- **Egress policy.** Created per actor at launch, before the first resume:
-  `http "*"` on 80, `tls_passthrough "*"` on 443, and the broker rule, whose
-  exact hostname outranks `"*"`. SSH, git over SSH and database protocols
-  aren't available, nor are outbound WebSockets. Any process in the actor,
-  the user's code included, can use the broker rule; that grants nothing
-  beyond the analysis's own inputs and output folder.
-- **Operator routes.** `download-input-files`, `save-output-files` and
-  `save-and-exit` resume a suspended analysis first and reach vice-transfers
-  through atenet-router, bounded by `--transfer-timeout`. A failed
-  save-and-exit upload keeps the analysis.
+What that means:
+- `/v1/info` reports `fileTransfers: false`, so app-exposer's scheduler
+  sends analyses with inputs to other operators, and a launch with inputs
+  sent here anyway gets 422.
+- `download-input-files` and `save-output-files` answer 501.
+- `save-and-exit` just deletes. So does expiry after the suspend retention,
+  which calls it. Whatever the user didn't copy out is lost; the DE's
+  expiry warnings need to say so for these analyses.
+- Each actor still gets an egress policy at launch, before the first resume:
+  `http "*"` on 80 and `tls_passthrough "*"` on 443. SSH, git over SSH,
+  database protocols, outbound WebSockets and iRODS's own protocol (1247)
+  aren't available.
 
-Measured on the local k0s cluster (2026-12-03) with a fake terrain on the
-host and the broker behind a cleartext Service: three inputs (a file and a
-nested folder) were staged within a second of the container starting, owned
-by uid 1000 and writable by JupyterLab; requests from the user's code for a
-non-input file and a `..` escape got 403; save-output-files uploaded the
-working directory without the excluded inputs, each file with the
-analysis-ID AVU; save-and-exit of a suspended analysis resumed it,
-uploaded, deleted it and published Completed in 6 seconds.
-
-Not yet checked against real terrain: the DE JWT, the request and response
-shapes (taken from terrain's and data-info's source), and throughput (spike
-6, deferred). Uploading the whole working directory also uploads hidden
-files; with the durable dir at JupyterLab's `/home/jovyan`, that includes
-`.local/share/jupyter/runtime/` and its secrets.
+Ways users can move files, for the user documentation:
+- **The app's own UI.** JupyterLab's file browser and RStudio's Files pane
+  upload and download through the browser, over the edge proxy.
+- **Public URLs.** `curl`, `wget`, `git clone` over https, `pip`, `conda`.
+- **The Data Store over HTTPS.** WebDAV (davrods) on 443, or terrain's API
+  with a token. Both put the user's own Data Store credential in the
+  sandbox, which they should treat as they would on any shared machine.
+- Not gocommands or iCommands: they need port 1247.
 
 ## Storage
 
 Every suspend uploads the actor's memory and its whole durable dir, so:
 - the durable dir needs a limit. Substrate has none, so the operator enforces
-  `spec.resources.minDiskBytes` (or a default) by checking usage through the
-  transfers container before each suspend. Over the limit, it skips the idle
-  suspend and tells the user through the loading page;
+  `spec.resources.minDiskBytes` (or a default) by checking usage before each
+  suspend; how to measure it is open, now that there is no transfers
+  container. Over the limit, it skips the idle suspend and tells the user
+  through the loading page;
 - object storage holds about `memory + durable dir` per suspended analysis.
   At the 7-day suspend retention (`-suspend-retention`) that sizes the
   bucket. Lifecycle rules can't help, because Substrate deletes old
@@ -586,27 +549,21 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
    leader-run idle suspend; see The edge proxy for the live results. The
    login flow is tested against a fake token endpoint only; it needs a run
    against real Keycloak with the edge client registered (phase 5).
-4. **Data path — done (2026-12-03), except checks against real terrain.**
-   `vice-transfers`, the broker, terrain JWT signing, egress policies and the
-   transfer routes; see Data path for the live results. Spike 6 (terrain
-   throughput) is deferred: the broker reaches terrain through an interface,
-   so a data-info/iRODS backend can replace it.
+4. **Data path — dropped (2026-12-03).** Built and tested end to end, then
+   removed in favour of users moving their own files; see Files. What
+   remains is the per-actor egress policy and `save-and-exit` as a delete.
 5. **Deployment.** Manifests in the deployments repo, including the
    wildcard route to the edge, the podCertificate volume, the operator's
    SPIFFE ID in the router's `ingressAllowedSPIFFEIDs`, `list` on pods in
    the atelet namespace and network access to atelet's metrics port (CPU
-   checks), the broker's public name and certificate (`--broker-url`),
-   the DE JWT signing key as a Secret with its public half in terrain's
-   `accepted-keys` Secret, the `ate-idp-server` CA (`--actor-jwt-ca-file`),
-   the vice-transfers image (`substrate-operator/cmd/vice-transfers/Dockerfile`),
-   and the edge's
+   checks), and the edge's
    Keycloak client with `--edge-callback-url` as a redirect URI; registration with
    `vice-operator-tool add`, last in priority or draining until it should
    take general traffic. The operator's Kubernetes RBAC: ConfigMaps and
    Leases in its own namespace, and `get` on `pods/log` in the worker pool
    namespaces.
 6. **End to end** on the local k0s cluster: JupyterLab launch → idle suspend
-   → browser resume → save-and-exit.
+   → browser resume → delete.
 
 ## Open questions
 

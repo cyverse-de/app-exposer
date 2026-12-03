@@ -13,10 +13,8 @@ import (
 	"time"
 
 	"github.com/cyverse-de/app-exposer/common"
-	"github.com/cyverse-de/app-exposer/filetransfer"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/substrate-operator/cpustats"
-	"github.com/cyverse-de/app-exposer/substrate-operator/edge"
 	"github.com/cyverse-de/app-exposer/substrate-operator/images"
 	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
@@ -57,11 +55,6 @@ type Config struct {
 	// this percentage of its CPU limit before it's suspended; 0 judges by
 	// traffic alone.
 	IdleCPUPercent float64
-	// Transfers enables file transfers; nil leaves analyses without them.
-	Transfers *TransfersConfig
-	// TransferTimeout bounds a transfer request, including resuming the
-	// analysis for it and, for save-and-exit, deleting it afterwards.
-	TransferTimeout time.Duration
 }
 
 // ImageResolver pins an image reference to a digest and reads its config;
@@ -73,11 +66,8 @@ type Deps struct {
 	ATE     ateapi.ControlClient
 	Records *store.ConfigMaps
 	// Kube reads worker pod logs.
-	Kube    kubernetes.Interface
-	Resolve ImageResolver
-	// Dial reaches an actor's ports through atenet-router; required with
-	// file transfers.
-	Dial     edge.DialFunc
+	Kube     kubernetes.Interface
+	Resolve  ImageResolver
 	Cache    *state.Cache
 	Leader   *state.Leader
 	Activity *state.Activity
@@ -104,10 +94,6 @@ type Operator struct {
 	resuming sync.Map
 	// suspending does the same for idle suspends.
 	suspending sync.Map
-	// saving does the same for save-and-exit.
-	saving sync.Map
-	// sidecar drives analyses' transfers containers; nil without transfers.
-	sidecar *filetransfer.Client
 	// redrivenAt is when the leader last restarted each pending analysis.
 	// Only the poller's goroutine touches it.
 	redrivenAt map[opapi.AnalysisID]time.Time
@@ -140,16 +126,6 @@ func New(d Deps, cfg Config) (*Operator, error) {
 	if cfg.IdleCPUPercent > 0 && d.CPU == nil {
 		return nil, errors.New("an idle CPU percentage needs a CPU usage source")
 	}
-	var sidecar *filetransfer.Client
-	if cfg.Transfers != nil {
-		if d.Dial == nil || cfg.TransferTimeout <= 0 {
-			return nil, errors.New("file transfers need a dialer and a positive transfer timeout")
-		}
-		sidecar = &filetransfer.Client{
-			HTTP:  &http.Client{Transport: edge.ActorTransport(d.Dial), Timeout: sidecarRequestTimeout},
-			Sleep: common.SleepCtx,
-		}
-	}
 	return &Operator{
 		ate:        d.ATE,
 		store:      d.Records,
@@ -159,7 +135,6 @@ func New(d Deps, cfg Config) (*Operator, error) {
 		leader:     d.Leader,
 		activity:   d.Activity,
 		cpu:        d.CPU,
-		sidecar:    sidecar,
 		cfg:        cfg,
 		baseDomain: u.Host,
 		redrivenAt: map[opapi.AnalysisID]time.Time{},
@@ -169,8 +144,10 @@ func New(d Deps, cfg Config) (*Operator, error) {
 // features is what /v1/info advertises and launch enforces.
 func (o *Operator) features() opapi.Features {
 	return opapi.Features{
-		Suspend:       true,
-		FileTransfers: o.cfg.Transfers != nil,
+		Suspend: true,
+		// Users move their own files, so the scheduler keeps analyses with
+		// inputs off this operator.
+		FileTransfers: false,
 	}
 }
 
@@ -193,9 +170,10 @@ func (o *Operator) RegisterRoutes(g *echo.Group) {
 	a.GET(opapi.RouteLogs, o.HandleLogs)
 
 	a.POST(opapi.RouteSaveAndExit, o.HandleSaveAndExit)
-	a.POST(opapi.RouteDownloadInputFiles, o.HandleDownloadInputFiles)
-	a.POST(opapi.RouteSaveOutputFiles, o.HandleSaveOutputFiles)
 
+	// Analyses here have no file transfers; users move their own files.
+	a.POST(opapi.RouteDownloadInputFiles, notImplemented)
+	a.POST(opapi.RouteSaveOutputFiles, notImplemented)
 	a.POST(opapi.RouteLogoutUser, notImplemented)
 	a.GET(opapi.RouteSessions, notImplemented)
 }
@@ -237,10 +215,10 @@ func ateError(err error, action string) error {
 	return echo.NewHTTPError(http.StatusInternalServerError, action+" failed; see operator logs")
 }
 
-// background runs fn detached from the request, bounded by timeout.
-func (o *Operator) background(what string, timeout time.Duration, fn func(context.Context) error) {
+// background runs fn detached from the request, bounded by ResumeTimeout.
+func (o *Operator) background(what string, fn func(context.Context) error) {
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(context.Background(), o.cfg.ResumeTimeout)
 		defer cancel()
 		if err := fn(ctx); err != nil {
 			log.Errorf("%s failed: %v", what, err)

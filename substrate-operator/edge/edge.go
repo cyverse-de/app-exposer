@@ -16,7 +16,6 @@ import (
 	"github.com/cyverse-de/app-exposer/common"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorauth"
-	"github.com/cyverse-de/app-exposer/substrate-operator/broker"
 	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/cyverse-de/app-exposer/vicepages"
@@ -59,9 +58,6 @@ type Deps struct {
 	Relay *operatorauth.ViceUsersAuthConfig
 	// CallbackHost is the host the relay is served on.
 	CallbackHost string
-	// Broker is served on BrokerHost; nil without file transfers.
-	Broker     *broker.Broker
-	BrokerHost string
 }
 
 // New returns the edge proxy's server.
@@ -73,9 +69,6 @@ func New(d Deps, cfg Config) *echo.Echo {
 	e.Use(middleware.Recover())
 	if d.Relay != nil {
 		e.Host(d.CallbackHost).GET(operatorauth.ViceUsersCallbackPath, operatorauth.HandleViceUsersCallback(d.Relay))
-	}
-	if d.Broker != nil {
-		d.Broker.Register(e.Host(d.BrokerHost))
 	}
 	e.Any("/*", h.serve)
 	return e
