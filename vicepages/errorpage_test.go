@@ -1,8 +1,12 @@
 package vicepages
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"testing"
+
+	"github.com/labstack/echo/v4"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +59,28 @@ func TestErrorPageHTML(t *testing.T) {
 			for _, s := range tt.wantNotContains {
 				assert.NotContains(t, html, s)
 			}
+		})
+	}
+}
+
+func TestErrorCodeMessage(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		wantCode int
+		wantMsg  string
+	}{
+		{"plain error", errors.New("boom"), http.StatusInternalServerError, "Internal Server Error"},
+		{"HTTP error with a message", echo.NewHTTPError(http.StatusNotFound, "no such analysis"), http.StatusNotFound, "no such analysis"},
+		{"HTTP error with a non-string message", echo.NewHTTPError(http.StatusBadRequest, 42), http.StatusBadRequest, "42"},
+		{"HTTP error with an empty message", echo.NewHTTPError(http.StatusForbidden, ""), http.StatusForbidden, "Forbidden"},
+		{"wrapped HTTP error", fmt.Errorf("serving: %w", echo.NewHTTPError(http.StatusConflict, "busy")), http.StatusConflict, "busy"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, msg := ErrorCodeMessage(tt.err)
+			assert.Equal(t, tt.wantCode, code)
+			assert.Equal(t, tt.wantMsg, msg)
 		})
 	}
 }

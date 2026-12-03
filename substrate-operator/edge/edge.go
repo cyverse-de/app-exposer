@@ -208,7 +208,8 @@ func errorPage(err error, c echo.Context) {
 		return
 	}
 	code, message := vicepages.ErrorCodeMessage(err)
-	if he := (*echo.HTTPError)(nil); !errors.As(err, &he) {
+	var he *echo.HTTPError
+	if !errors.As(err, &he) {
 		log.Errorf("edge request for %s%s failed: %v", c.Request().Host, c.Request().URL.Path, err)
 		message = "something went wrong; see operator logs"
 	}

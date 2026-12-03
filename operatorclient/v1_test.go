@@ -62,7 +62,10 @@ func newV1Server(t *testing.T, info opapi.Info) *v1Server {
 		writeJSON(w, 200, opapi.Capacity{MaxAnalyses: 10, AvailableSlots: 5})
 	})
 	mux.HandleFunc("POST /v1/analyses", func(w http.ResponseWriter, _ *http.Request) {
-		if s.refuseLaunch {
+		s.mu.Lock()
+		refuse := s.refuseLaunch
+		s.mu.Unlock()
+		if refuse {
 			writeJSON(w, http.StatusUnprocessableEntity, opapi.ErrorResponse{Message: "this operator does not support analysis kind vice"})
 			return
 		}
@@ -443,7 +446,9 @@ func TestSchedulerV1FeatureGating(t *testing.T) {
 // cached info is stale, e.g. upgraded since the scheduler read it.
 func TestSchedulerSkipsAnOperatorThatRefusesTheSpec(t *testing.T) {
 	stale := newV1Server(t, substrateInfo())
+	stale.mu.Lock()
 	stale.refuseLaunch = true
+	stale.mu.Unlock()
 	ok := newV1Server(t, viceInfo(opapi.Features{FileTransfers: true}))
 	scheduler := schedulerWithConfigs(t, []OperatorConfig{{Name: "stale", URL: stale.server.URL}, {Name: "vice", URL: ok.server.URL}})
 
@@ -452,6 +457,21 @@ func TestSchedulerSkipsAnOperatorThatRefusesTheSpec(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "vice", name)
+	infoReads := func() int {
+		n := 0
+		for _, hit := range stale.requests() {
+			if hit == "GET /v1/info" {
+				n++
+			}
+		}
+		return n
+	}
+	before := infoReads()
+	_, _, err = scheduler.LaunchAnalysisSpec(context.Background(), launchSpec(), func() (*AnalysisBundle, error) {
+		return nil, fmt.Errorf("no legacy bundle expected")
+	})
+	require.NoError(t, err)
+	assert.Equal(t, before+1, infoReads(), "a refusal should make the scheduler read the operator's info again")
 
 	// With nowhere else to go, the refusal is reported as a capability gap.
 	only := schedulerWithConfigs(t, []OperatorConfig{{Name: "stale", URL: stale.server.URL}})

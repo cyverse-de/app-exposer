@@ -255,9 +255,10 @@ launch, requires of an agent:
   mounts the durable working directory at this path and relies on it being
   the image's `WORKDIR`.
 
-A retried launch whose template already exists must name the same image, or
-it gets a 409: templates are immutable, so it would otherwise run the first
-attempt's image.
+A retried launch whose template already exists must build the same template,
+or it gets a 400: templates are immutable, so it would otherwise run the
+first attempt's settings. It isn't a 409 or 422, which app-exposer takes as a
+cue to try another operator, leaving the first attempt's analysis behind.
 
 Outside these repos, and not yet done:
 - **Integration** must check that an agent image's `WORKDIR` matches the
@@ -327,7 +328,9 @@ worker's size.
 | `GET`/`PUT …/permissions`                            | The analysis ConfigMap's allowed users, read by the edge proxy
 
 Launch is idempotent. A retry after a partial failure finds the existing
-template or actor (`AlreadyExists`) and carries on.
+template or actor (`AlreadyExists`) and carries on. A failed egress policy
+undoes the launch only if this attempt created the actor; one an earlier
+attempt created may already be in use.
 
 **Drain.** On shutdown, or when the operator is marked draining, idle
 analyses are suspended synchronously, so the snapshots are durable before
@@ -487,10 +490,11 @@ over at least `--cpu-window` (2 minutes): atelet itself samples once a
 minute, so a shorter span can't tell an unchanged counter from an idle actor.
 - An analysis whose CPU can't be measured counts as busy: right after a
   resume (only samples since then count), after an atelet restart resets its
-  counter, or while its node's atelet can't be scraped. An unreadable atelet
-  only lowers the totals of the templates on its node, which reads as a
-  restart or as activity, so a broken metrics path stops idle suspends on
-  that node rather than causing wrong ones. On the local cluster
+  counter, or while an atelet that last reported its template can't be
+  scraped. Such a template's samples are dropped, since the atelets still
+  read could report a flat old counter while the actor runs on the
+  unreadable one; a broken metrics path stops idle suspends there rather
+  than causing wrong ones. On the local cluster
   (2026-12-03), an analysis was idle-suspended while a Pending stand-in
   atelet failed every scrape.
 - So in practice an analysis is suspended no sooner than about the window

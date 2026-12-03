@@ -63,6 +63,13 @@ func (c *Client) Info(ctx context.Context) (*opapi.Info, error) {
 	return info, nil
 }
 
+// forgetInfo makes the next Info call probe the operator again.
+func (c *Client) forgetInfo() {
+	c.infoMu.Lock()
+	defer c.infoMu.Unlock()
+	c.info, c.infoKnown = nil, false
+}
+
 // apiPrefix returns the path prefix for this operator's API: "/v1" for a v1
 // operator and "" for a legacy one.
 func (c *Client) apiPrefix(ctx context.Context) (string, error) {

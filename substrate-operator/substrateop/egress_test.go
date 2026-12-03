@@ -58,6 +58,28 @@ func TestEgressOnlyWhenAllowed(t *testing.T) {
 	}
 }
 
+// TestFailedPolicyKeepsAnEarlierActor covers a retried launch whose policy
+// fails after an earlier attempt already started the analysis.
+func TestFailedPolicyKeepsAnEarlierActor(t *testing.T) {
+	ate := atefake.New(testWorker())
+	op := newTestOperator(t, ate)
+	spec := testSpec("egress-retry")
+	if code, body := request(t, op.e, http.MethodPost, "/analyses", spec); code != http.StatusCreated {
+		t.Fatalf("first launch status %d; body %s", code, body)
+	}
+	waitForState(t, ate, spec, ateapi.ActorState_ACTOR_STATE_RUNNING)
+
+	ate.FailEgressPolicies(status.Error(codes.Unavailable, "ateapi is down"))
+	t.Cleanup(func() { ate.FailEgressPolicies(nil) })
+	spec.AllowHTTPEgress = true
+	if code, body := request(t, op.e, http.MethodPost, "/analyses", spec); code < http.StatusInternalServerError {
+		t.Fatalf("retried launch status %d, want a 5xx; body %s", code, body)
+	}
+	if ate.Actor(naming.Atespace(spec.UserID), naming.Actor(string(spec.ExternalID))) == nil {
+		t.Error("the failed retry deleted the actor the first launch created")
+	}
+}
+
 func TestEgressPolicy(t *testing.T) {
 	raw, err := protojson.Marshal(egressPolicy(&store.Record{Atespace: "u-1"}))
 	if err != nil {

@@ -15,6 +15,9 @@ const (
 	workVolumeName   = "work"
 	// wakeupPath matches vice-operator's readiness check.
 	wakeupPath = "/"
+	// wakeupTimeoutSeconds is Substrate's default, set so the stored template
+	// matches the one built for a retried launch.
+	wakeupTimeoutSeconds = 30
 )
 
 // grantedResources applies the operator's defaults and limits to a spec's
@@ -46,10 +49,13 @@ func (o *Operator) actorTemplate(spec *opapi.AnalysisSpec, r *store.Record) *ate
 		Image: imageRef(spec),
 		Args:  spec.Container.Arguments,
 		Env:   o.env(spec, r),
-		WakeupProbe: &ateapi.WakeupProbe{HttpGet: &ateapi.HttpGetAction{
-			Path: wakeupPath,
-			Port: int32(spec.Container.Ports[0]),
-		}},
+		WakeupProbe: &ateapi.WakeupProbe{
+			HttpGet: &ateapi.HttpGetAction{
+				Path: wakeupPath,
+				Port: int32(spec.Container.Ports[0]),
+			},
+			TimeoutSeconds: wakeupTimeoutSeconds,
+		},
 		// Substrate starts the app in its image's WORKDIR and has no setting
 		// to change that; a valid agent spec names that directory, so the
 		// durable working directory is where the app starts.

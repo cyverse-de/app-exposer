@@ -108,6 +108,35 @@ func TestScrape(t *testing.T) {
 	if h := s.history[key{"space", "t1"}]; len(h) != 2 || h[1].seconds != 84 {
 		t.Errorf("history = %+v, want a second sample of 84 from the readable atelets", h)
 	}
+
+	// An atelet that reported a template and can't be read now may be where
+	// its actor runs, so the template goes unmeasured until it's read again.
+	b, err := kube.CoreV1().Pods("ate-system").Get(t.Context(), "atelet-b", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Status.PodIP = "127.0.0.2"
+	if _, err := kube.CoreV1().Pods("ate-system").Update(t.Context(), b, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.Scrape(t.Context()); err == nil {
+			t.Error("a scrape missing an atelet succeeded")
+		}
+		if h := s.history[key{"space", "t1"}]; len(h) != 0 {
+			t.Errorf("history = %+v, want none while an atelet that reported t1 is unreadable", h)
+		}
+	}
+	b.Status.PodIP = "127.0.0.1"
+	if _, err := kube.CoreV1().Pods("ate-system").Update(t.Context(), b, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Scrape(t.Context()); err == nil {
+		t.Error("a scrape missing an atelet succeeded")
+	}
+	if h := s.history[key{"space", "t1"}]; len(h) != 1 || h[0].seconds != 84 {
+		t.Errorf("history = %+v, want sampling to restart once the atelet is read", h)
+	}
 }
 
 func TestNewSamplerChecksWindow(t *testing.T) {

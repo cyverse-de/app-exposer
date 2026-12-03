@@ -72,6 +72,8 @@ type Sampler struct {
 
 	mu      sync.Mutex
 	history map[key][]sample
+	// seenOn is the templates each atelet pod reported when last read.
+	seenOn map[string][]key
 }
 
 // NewSampler returns a Sampler for cfg.
@@ -79,7 +81,7 @@ func NewSampler(kube kubernetes.Interface, cfg Config) (*Sampler, error) {
 	if cfg.Interval <= 0 || cfg.Window < 2*cfg.Interval {
 		return nil, errors.New("the CPU sampling interval must be positive and the window at least twice it")
 	}
-	return &Sampler{kube: kube, cfg: cfg, client: &http.Client{Timeout: scrapeTimeout}, history: map[key][]sample{}}, nil
+	return &Sampler{kube: kube, cfg: cfg, client: &http.Client{Timeout: scrapeTimeout}, history: map[key][]sample{}, seenOn: map[string][]key{}}, nil
 }
 
 // Run scrapes every Interval while leading reports true, until ctx is done.
@@ -91,7 +93,7 @@ func (s *Sampler) Run(ctx context.Context, leading func() bool) {
 	for {
 		if leading() {
 			if err := s.Scrape(ctx); err != nil && ctx.Err() == nil {
-				log.Errorf("measuring analysis CPU failed in part, so idle analyses on the affected nodes stay running; atelet may be down or its metrics port unreachable from the operator: %v", err)
+				log.Errorf("measuring analysis CPU failed in part, so analyses the unreadable atelets last reported stay running even if idle; atelet may be down or its metrics port unreachable from the operator: %v", err)
 			}
 		} else {
 			s.forget()
@@ -108,53 +110,76 @@ func (s *Sampler) forget() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	clear(s.history)
+	clear(s.seenOn)
 }
 
 // Scrape reads every atelet and records one sample per template, and returns
-// the atelets it couldn't read. Their templates' totals come out low, which
-// Cores reads as a restart or as a busy actor, never as an idle one, so only
-// analyses on those nodes are affected.
+// the atelets it couldn't read. A template an unreadable atelet last reported
+// loses its samples, since the rest of its total could stay flat while its
+// actor runs there, so Cores can't call it idle until its history rebuilds.
 func (s *Sampler) Scrape(ctx context.Context) error {
 	pods, err := s.kube.CoreV1().Pods(s.cfg.Namespace).List(ctx, metav1.ListOptions{LabelSelector: s.cfg.Selector})
 	if err != nil {
 		return fmt.Errorf("listing atelet pods: %w", err)
 	}
 	totals := map[key]float64{}
-	var errs []error
+	errs := make([]error, 0, len(pods.Items))
+	seenOn := make(map[string][]key, len(pods.Items))
+	var unreadable []string
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		if p.Status.Phase != corev1.PodRunning || p.Status.PodIP == "" {
 			errs = append(errs, fmt.Errorf("atelet pod %s is not running", p.Name))
+			unreadable = append(unreadable, p.Name)
 			continue
 		}
-		if err := s.scrapeOne(ctx, p.Status.PodIP, totals); err != nil {
+		keys, err := s.scrapeOne(ctx, p.Status.PodIP, totals)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("scraping atelet pod %s: %w", p.Name, err))
+			unreadable = append(unreadable, p.Name)
+			continue
+		}
+		seenOn[p.Name] = keys
+	}
+
+	s.mu.Lock()
+	for _, name := range unreadable {
+		// Kept, so the templates stay unmeasured until the atelet is read.
+		seenOn[name] = s.seenOn[name]
+		for _, k := range s.seenOn[name] {
+			delete(totals, k)
 		}
 	}
+	s.seenOn = seenOn
+	s.mu.Unlock()
+
 	s.record(time.Now(), totals)
 	return errors.Join(errs...)
 }
 
-func (s *Sampler) scrapeOne(ctx context.Context, ip string, totals map[key]float64) error {
+// scrapeOne adds one atelet's counters to totals and returns their templates.
+func (s *Sampler) scrapeOne(ctx context.Context, ip string, totals map[key]float64) ([]key, error) {
 	url := "http://" + net.JoinHostPort(ip, strconv.Itoa(s.cfg.Port)) + "/metrics"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer common.CloseBody(resp)
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s answered %s", url, resp.Status)
+		return nil, fmt.Errorf("%s answered %s", url, resp.Status)
 	}
 	parser := expfmt.NewTextParser(model.UTF8Validation)
 	families, err := parser.TextToMetricFamilies(resp.Body)
 	if err != nil {
-		return fmt.Errorf("parsing %s: %w", url, err)
+		return nil, fmt.Errorf("parsing %s: %w", url, err)
 	}
-	for _, m := range families[cpuMetric].GetMetric() {
+	metrics := families[cpuMetric].GetMetric()
+	keys := make([]key, 0, len(metrics))
+	for _, m := range metrics {
 		var k key
 		for _, l := range m.GetLabel() {
 			switch l.GetName() {
@@ -165,8 +190,9 @@ func (s *Sampler) scrapeOne(ctx context.Context, ip string, totals map[key]float
 			}
 		}
 		totals[k] += m.GetCounter().GetValue()
+		keys = append(keys, k)
 	}
-	return nil
+	return keys, nil
 }
 
 // record adds a sample per template, and drops samples too old to matter and

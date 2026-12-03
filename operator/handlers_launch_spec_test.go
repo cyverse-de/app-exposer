@@ -9,9 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
-
 	"github.com/cyverse-de/app-exposer/constants"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorclient"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/assert"

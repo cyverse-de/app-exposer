@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/cyverse-de/app-exposer/common"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/substrate-operator/naming"
@@ -82,6 +84,7 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 		Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
 		ActorTemplate: &ateapi.ObjectRef{Atespace: rec.Atespace, Name: rec.Template},
 	}})
+	created := err == nil
 	if err := ignoreExists(actor, err); err != nil {
 		return ateError(err, "creating the actor")
 	}
@@ -95,7 +98,11 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 		})); err != nil {
 			// The leader's redrive would start the actor without its policy,
 			// and app-exposer tries another operator after a failed launch.
-			o.undoLaunch(ctx, rec.AnalysisID)
+			// An actor an earlier attempt created may already be in use, so
+			// only this attempt's own is undone.
+			if created {
+				o.undoLaunch(ctx, rec.AnalysisID)
+			}
 			return ateError(err, "creating the actor's egress policy")
 		}
 	}
@@ -115,9 +122,11 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	return c.JSON(http.StatusCreated, o.describe(rec, actor))
 }
 
-// checkRetriedTemplate refuses a retried launch whose image differs from the
-// one its first attempt created the template with: templates are immutable,
-// so the actor would silently run the old image.
+// checkRetriedTemplate refuses a retried launch whose template differs from
+// the one its first attempt created: templates are immutable, so the actor
+// would silently run the old settings. The refusal is a 400, since app-exposer
+// reads a 409 or 422 as a cue to try another operator, which would leave this
+// attempt's analysis behind.
 func (o *Operator) checkRetriedTemplate(ctx context.Context, want *ateapi.ActorTemplate) error {
 	m := want.GetMetadata()
 	got, err := o.ate.GetActorTemplate(ctx, &ateapi.GetActorTemplateRequest{
@@ -126,11 +135,18 @@ func (o *Operator) checkRetriedTemplate(ctx context.Context, want *ateapi.ActorT
 	if err != nil {
 		return ateError(err, "reading the existing actor template")
 	}
-	have, wantImage := got.GetContainers()[0].GetImage(), want.GetContainers()[0].GetImage()
-	if have != wantImage {
-		return echo.NewHTTPError(http.StatusConflict, fmt.Sprintf("the analysis was first launched with image %s; delete it to launch %s", have, wantImage))
+	if !proto.Equal(templateSettings(got), templateSettings(want)) {
+		log.Warnf("refused a retried launch of template %s/%s, as its spec differs from the first attempt's; the app's image, resources or arguments probably changed in between, or Substrate now fills in a default the operator doesn't set", m.GetAtespace(), m.GetName())
+		return echo.NewHTTPError(http.StatusBadRequest, "the analysis was first launched with different settings; delete it before launching it again")
 	}
 	return nil
+}
+
+// templateSettings is t without what Substrate fills in.
+func templateSettings(t *ateapi.ActorTemplate) *ateapi.ActorTemplate {
+	s := proto.CloneOf(t)
+	s.Metadata, s.Status = nil, nil
+	return s
 }
 
 // undoLaunch deletes what a failed launch left, even if the request is gone.

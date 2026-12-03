@@ -192,11 +192,10 @@ func (s *Scheduler) LaunchAnalysis(ctx context.Context, bundle *AnalysisBundle) 
 // SpecVersion covers the spec, receives the spec (operator-side construction);
 // an older, spec-unaware operator receives a legacy AnalysisBundle instead.
 // Operators lacking a feature or the kind the spec needs are skipped; legacy
-// operators run vice analyses only. legacyBundle
-// builds that bundle on demand and is only called when a spec-unaware operator
-// is actually selected, so the common all-spec-aware path never pays to build
-// it. GPU vendor/model matching reads the spec directly rather than parsing a
-// built Deployment.
+// operators run vice analyses only. legacyBundle builds that bundle on demand
+// and is only called when a spec-unaware operator is actually selected, so the
+// common all-spec-aware path never pays to build it. GPU vendor/model matching
+// reads the spec directly rather than parsing a built Deployment.
 func (s *Scheduler) LaunchAnalysisSpec(ctx context.Context, spec *VICESpec, legacyBundle func() (*AnalysisBundle, error)) (uuid.UUID, string, error) {
 	// Operators check the whole spec; checking its kind's rules here keeps an
 	// agent that can't run anywhere from being offered to each in turn, while
@@ -329,9 +328,11 @@ func (s *Scheduler) launchOnFirstCapable(
 				log.Infof("operator %s returned 409, trying next; this usually means it reached capacity after the check but before our job was submitted", op.Name())
 				continue
 			}
-			if se := (*HTTPStatusError)(nil); errors.As(err, &se) && se.StatusCode == http.StatusUnprocessableEntity {
+			var se *HTTPStatusError
+			if errors.As(err, &se) && se.StatusCode == http.StatusUnprocessableEntity {
 				featureMismatches++
-				log.Infof("operator %s refused analysis %s as unsupported, trying next; its cached /v1/info probably predates an upgrade: %s", op.Name(), analysisID, se.Body)
+				op.forgetInfo()
+				log.Infof("operator %s refused analysis %s as unsupported, trying next; its cached /v1/info probably predates an upgrade, so it will be read again: %s", op.Name(), analysisID, se.Body)
 				continue
 			}
 			if isTransientLaunchError(err) {
