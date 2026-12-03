@@ -498,11 +498,18 @@ What that means:
   egress router refuses any actor without an egress policy, so the operator
   creates one only when the spec sets `allowHTTPEgress`. That policy, made
   at launch before the first resume, allows `http "*"` on 80 and
-  `tls_passthrough "*"` on 443. Policies can't be added to an actor later,
-  so the choice is fixed at launch. Even when allowed, SSH, git over SSH,
+  `tls_passthrough "*"` on 443. Even when allowed, SSH, git over SSH,
   database protocols, outbound WebSockets and iRODS's own protocol (1247)
   aren't available. app-exposer doesn't set the flag yet; where users or
   apps choose it is open.
+- Measured on the local k0s cluster (2026-12-03). Without the flag the
+  analysis couldn't resolve names, and requests by IP to ports 80, 443 and
+  53 (TCP and UDP) were reset or timed out; an SSH connect was accepted
+  locally but closed with no data. With it, HTTP and HTTPS by name and by
+  IP worked, `pypi.org` included, and nothing else got through. A policy
+  created or deleted on a running actor took effect for the next request,
+  so egress could be toggled on a running analysis later; connections
+  already open when a policy is deleted weren't tested.
 
 Ways users can move files, for the user documentation:
 - **The app's own UI.** JupyterLab's file browser and RStudio's Files pane
