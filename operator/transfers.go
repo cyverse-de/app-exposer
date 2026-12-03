@@ -2,35 +2,23 @@ package operator
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
 
 	"github.com/cyverse-de/app-exposer/common"
 	"github.com/cyverse-de/app-exposer/constants"
+	"github.com/cyverse-de/app-exposer/filetransfer"
 	"github.com/labstack/echo/v4"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// fileTransfersPort is the port used by the file-transfer sidecar container.
-const fileTransfersPort = int32(60001)
-
-// Transfer-goroutine lifecycle bounds. maxTransferLifetime caps how long any
-// single save/download/upload goroutine may live — if the sidecar stops
-// responding the goroutine is terminated deterministically instead of
-// lingering for the pod's remaining lifetime. pollInterval grows from
-// initialPollInterval to maxPollInterval in pollIntervalStep increments,
-// trading a small amount of tail latency for a linear reduction in
-// request volume against the sidecar.
-const (
-	maxTransferLifetime = time.Hour
-	initialPollInterval = 5 * time.Second
-	maxPollInterval     = 15 * time.Second
-	pollIntervalStep    = 5 * time.Second
-)
+// maxTransferLifetime caps how long any single save/download/upload
+// goroutine may live — if the sidecar stops responding the goroutine is
+// terminated deterministically instead of lingering for the pod's remaining
+// lifetime.
+const maxTransferLifetime = time.Hour
 
 // transferHTTPClient is used for requests to the file-transfer sidecar.
 // It has a per-request timeout to prevent goroutines from blocking forever
@@ -44,14 +32,6 @@ var transferHTTPClient = &http.Client{Timeout: 30 * time.Second}
 // no-op that still observes context cancellation — this avoids waiting
 // out the real initialPollInterval (5s) every time the poll loop runs.
 var pollSleep = common.SleepCtx
-
-// transferStatus is the JSON shape returned by the file-transfer
-// sidecar's POST /upload, /download endpoints (initial response) and
-// GET /{path}/{uuid} status endpoint (subsequent polls).
-type transferStatus struct {
-	UUID   string `json:"uuid"`
-	Status string `json:"status"`
-}
 
 // HandleSaveAndExit triggers the file transfer sidecar to upload outputs,
 // then deletes all analysis resources. A request for an analysis whose
@@ -195,89 +175,9 @@ func (o *Operator) triggerFileTransfer(ctx context.Context, analysisID, reqpath 
 	}
 
 	svc := svcList.Items[0]
-	svcURL := url.URL{
-		Scheme: "http",
-		Host:   fmt.Sprintf("%s.%s:%d", svc.Name, svc.Namespace, fileTransfersPort),
-		Path:   reqpath,
-	}
-
-	// Request the transfer.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, svcURL.String(), nil)
-	if err != nil {
-		return fmt.Errorf("creating transfer request: %w", err)
-	}
-	resp, err := transferHTTPClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("requesting transfer: %w", err)
-	}
-	defer common.CloseBody(resp)
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("transfer request returned %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("reading transfer response: %w", err)
-	}
-
-	var xferResp transferStatus
-	if err := json.Unmarshal(body, &xferResp); err != nil {
-		return fmt.Errorf("unmarshalling transfer response: %w", err)
-	}
-
-	log.Infof("file transfer started for analysis %s (uuid %s)", analysisID, xferResp.UUID)
-
-	// Poll until the transfer finishes. The overall lifetime cap comes from
-	// the caller's context (bounded by maxTransferLifetime at the goroutine
-	// entry point); the per-poll interval grows from initialPollInterval
-	// to maxPollInterval so a long transfer doesn't pound the sidecar with
-	// 720 requests the way the old fixed-5s-cap loop did.
-	pollInterval := initialPollInterval
-	startTime := time.Now()
-	lastLogged := startTime
-
-	for xferResp.Status != "completed" && xferResp.Status != "failed" {
-		// Context-aware sleep: if the goroutine's deadline fires or the
-		// caller cancels, we bail out of the loop promptly instead of
-		// finishing the current 5s sleep first. Uses the pollSleep
-		// package var so tests can skip the real wait.
-		if !pollSleep(ctx, pollInterval) {
-			return fmt.Errorf("file transfer canceled for analysis %s after %s: %w", analysisID, time.Since(startTime).Truncate(time.Second), ctx.Err())
-		}
-
-		// Bump the interval towards the ceiling so long-running transfers
-		// don't stay at the aggressive startup cadence.
-		if pollInterval < maxPollInterval {
-			pollInterval += pollIntervalStep
-			if pollInterval > maxPollInterval {
-				pollInterval = maxPollInterval
-			}
-		}
-
-		// Log progress at most once per minute regardless of poll cadence.
-		if elapsed := time.Since(lastLogged); elapsed >= time.Minute {
-			log.Infof("file transfer in progress for analysis %s (uuid %s, %s elapsed)",
-				analysisID, xferResp.UUID, time.Since(startTime).Truncate(time.Second))
-			lastLogged = time.Now()
-		}
-
-		// JoinPath appends the transfer UUID to the base path (e.g. /upload/<uuid>).
-		statusURL := svcURL.JoinPath(xferResp.UUID).String()
-
-		next, err := pollTransferStatus(ctx, statusURL)
-		if err != nil {
-			return err
-		}
-		xferResp = next
-	}
-
-	if xferResp.Status == "failed" {
-		log.Errorf("file transfer failed for analysis %s (uuid %s)", analysisID, xferResp.UUID)
-		return fmt.Errorf("file transfer failed for analysis %s", analysisID)
-	}
-	log.Infof("file transfer complete for analysis %s (uuid %s)", analysisID, xferResp.UUID)
-	return nil
+	base := &url.URL{Scheme: "http", Host: fmt.Sprintf("%s.%s:%d", svc.Name, svc.Namespace, filetransfer.Port)}
+	client := filetransfer.Client{HTTP: transferHTTPClient, Sleep: pollSleep}
+	return client.Run(ctx, base, reqpath, "analysis "+analysisID)
 }
 
 // analysisHasFileTransferSidecar reports whether the analysis Deployment
@@ -301,31 +201,4 @@ func (o *Operator) analysisHasFileTransferSidecar(ctx context.Context, analysisI
 		}
 	}
 	return false, nil
-}
-
-// pollTransferStatus issues a single GET against the sidecar's transfer-
-// status endpoint and decodes the response. Extracted from triggerFile-
-// Transfer's poll loop so the response body can `defer` cleanly instead
-// of being closed inline (a `defer` inside the loop would leak each
-// iteration's body until the surrounding function returned).
-func pollTransferStatus(ctx context.Context, statusURL string) (transferStatus, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, statusURL, nil)
-	if err != nil {
-		return transferStatus{}, fmt.Errorf("creating status request: %w", err)
-	}
-	resp, err := transferHTTPClient.Do(req)
-	if err != nil {
-		return transferStatus{}, fmt.Errorf("polling transfer status: %w", err)
-	}
-	defer common.CloseBody(resp)
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return transferStatus{}, fmt.Errorf("reading status response: %w", err)
-	}
-	var s transferStatus
-	if err := json.Unmarshal(body, &s); err != nil {
-		return transferStatus{}, fmt.Errorf("unmarshalling status response: %w", err)
-	}
-	return s, nil
 }

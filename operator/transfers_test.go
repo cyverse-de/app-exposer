@@ -272,7 +272,7 @@ func TestTriggerFileTransferInitialRequestFailure(t *testing.T) {
 
 	err := op.triggerFileTransfer(context.Background(), "an-500", "/upload")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "transfer request returned 500")
+	assert.Contains(t, err.Error(), "returned 500")
 }
 
 func newTransferContext(e *echo.Echo, analysisID string) (echo.Context, *httptest.ResponseRecorder) {
