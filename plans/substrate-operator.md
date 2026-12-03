@@ -565,16 +565,41 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
 4. **Data path — dropped (2026-12-03).** Built and tested end to end, then
    removed in favour of users moving their own files; see Files. What
    remains is the opt-in egress policy and `save-and-exit` as a delete.
-5. **Deployment.** Manifests in the deployments repo, including the
-   wildcard route to the edge, the podCertificate volume, the operator's
-   SPIFFE ID in the router's `ingressAllowedSPIFFEIDs`, `list` on pods in
-   the atelet namespace and network access to atelet's metrics port (CPU
-   checks), and the edge's
-   Keycloak client with `--edge-callback-url` as a redirect URI; registration with
-   `vice-operator-tool add`, last in priority or draining until it should
-   take general traffic. The operator's Kubernetes RBAC: ConfigMaps and
-   Leases in its own namespace, and `get` on `pods/log` in the worker pool
-   namespaces.
+5. **Deployment.** Starts with choosing the target cluster: Substrate runs
+   only on the local k0s cluster so far, so QA or prod first needs it
+   installed, which is a deployments-repo job of its own.
+   - **Cluster prerequisites.** Substrate on Kubernetes 1.36 or 1.37, with
+     S3 snapshot storage, KVM and the patched `ate-setup`; node-level image
+     pull credentials for Harbor, since Substrate has no pull secrets; and
+     wildcard DNS and a certificate for the analysis base domain.
+   - **Image.** The root `Dockerfile` ships only `app-exposer` and
+     `vice-operator`; it, or a new one, has to build `substrate-operator`
+     (a nested module, built from its own directory as in the Justfile).
+   - **Substrate access.** A projected ServiceAccount token with audience
+     `api.<ate-namespace>.svc`; the `servicedns.podcert.ate.dev/identity`
+     trust bundle to verify the API server; and global owner for the
+     operator's ServiceAccount in Substrate's global access policy (see
+     Talking to Substrate).
+   - **Reaching actors.** The podCertificate volume that gives the operator
+     its SPIFFE identity, and that ID in atenet-router's
+     `ingressAllowedSPIFFEIDs`.
+   - **Manifests in the deployments repo.** The wildcard
+     `*.<base-domain>` route from the Gateway to the edge, with TLS ending
+     at the Gateway; `list` on pods in the atelet namespace and network
+     access to atelet's metrics port (CPU checks).
+   - **Kubernetes RBAC.** ConfigMaps and Leases in the operator's own
+     namespace, and `get` on `pods/log` in the worker pool namespaces.
+   - **Keycloak and secrets.** The edge's Keycloak client, with
+     `--edge-callback-url` as a redirect URI, and a first run of the login
+     flow against real Keycloak. Secrets from env vars: the edge's client
+     secret, the OAuth state key, and `EDGE_COOKIE_SECRET`, shared by every
+     replica; plus the operator API's bearer auth, so app-exposer can call
+     it.
+   - **Storage sizing.** Object storage for about `memory + durable dir`
+     per suspended analysis over the 7-day suspend retention, and node disk
+     for local snapshot copies (see Storage).
+   - **Registration** with `vice-operator-tool add`, last in priority or
+     draining until it should take general traffic.
 6. **End to end** on the local k0s cluster: JupyterLab launch → idle suspend
    → browser resume → delete.
 
