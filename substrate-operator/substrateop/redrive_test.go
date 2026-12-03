@@ -7,6 +7,7 @@ import (
 
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/substrate-operator/atefake"
+	"github.com/cyverse-de/app-exposer/substrate-operator/images"
 	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
@@ -25,7 +26,7 @@ func pendingAnalysis(t *testing.T, op *testOperator, ate *atefake.Control, id st
 	if err := ignoreExists(ate.CreateAtespace(ctx, &ateapi.CreateAtespaceRequest{Atespace: &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: rec.Atespace}}})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ate.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: op.actorTemplate(&spec, rec, "image@sha256:0")}); err != nil {
+	if _, err := ate.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: op.actorTemplate(&spec, rec, images.Image{Ref: "image@sha256:0"})}); err != nil {
 		t.Fatal(err)
 	}
 	if err := op.store.Put(ctx, rec); err != nil {

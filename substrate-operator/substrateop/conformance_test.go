@@ -9,6 +9,7 @@ import (
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorapi/v1/conformance"
 	"github.com/cyverse-de/app-exposer/substrate-operator/atefake"
+	"github.com/cyverse-de/app-exposer/substrate-operator/images"
 	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/labstack/echo/v4"
@@ -43,7 +44,7 @@ func newTestOperator(t *testing.T, ate *atefake.Control, observers ...state.Obse
 	kube := fake.NewClientset()
 	records := store.NewConfigMaps(kube, "substrate")
 	cache, leader := state.NewCache(), &state.Leader{}
-	deps := Deps{ATE: ate, Records: records, Kube: kube, Pin: fakePin, Cache: cache, Leader: leader, Activity: state.NewActivity(records, time.Hour)}
+	deps := Deps{ATE: ate, Records: records, Kube: kube, Resolve: fakeResolve, Cache: cache, Leader: leader, Activity: state.NewActivity(records, time.Hour)}
 	op, err := New(deps, Config{
 		ClusterName:        "test",
 		UserSuffix:         "@example.org",
@@ -66,9 +67,9 @@ func newTestOperator(t *testing.T, ate *atefake.Control, observers ...state.Obse
 	return &testOperator{Operator: op, e: e, poller: poller, leader: leader}
 }
 
-// fakePin pins every image to the same digest without a registry.
-func fakePin(_ context.Context, ref string) (string, error) {
-	return ref + "@sha256:" + strings.Repeat("0", 64), nil
+// fakeResolve pins every image to the same digest without a registry.
+func fakeResolve(_ context.Context, ref string) (images.Image, error) {
+	return images.Image{Ref: ref + "@sha256:" + strings.Repeat("0", 64)}, nil
 }
 
 func testSpec(id opapi.AnalysisID) opapi.AnalysisSpec {

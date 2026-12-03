@@ -8,16 +8,26 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 )
 
-func TestPin(t *testing.T) {
+func TestResolve(t *testing.T) {
 	srv := httptest.NewServer(registry.New())
 	defer srv.Close()
 	host := strings.TrimPrefix(srv.URL, "http://")
 
-	img, err := random.Image(64, 1)
+	base, err := random.Image(64, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := base.ConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Config.WorkingDir = "/home/jovyan"
+	img, err := mutate.ConfigFile(base, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,22 +48,22 @@ func TestPin(t *testing.T) {
 	tests := []struct {
 		name    string
 		ref     string
-		want    string
+		want    Image
 		wantErr bool
 	}{
-		{"tag is pinned", tagged, pinned, false},
-		{"digest is kept", pinned, pinned, false},
-		{"missing tag", host + "/vice/jupyter:missing", "", true},
-		{"invalid reference", "UPPER/case:x", "", true},
+		{"tag is pinned", tagged, Image{pinned, "/home/jovyan"}, false},
+		{"digest is kept", pinned, Image{pinned, "/home/jovyan"}, false},
+		{"missing tag", host + "/vice/jupyter:missing", Image{}, true},
+		{"invalid reference", "UPPER/case:x", Image{}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Pin(context.Background(), tt.ref)
+			got, err := Resolve(context.Background(), tt.ref)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
 			if got != tt.want {
-				t.Errorf("got %q, want %q", got, tt.want)
+				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
+	"github.com/cyverse-de/app-exposer/substrate-operator/images"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 )
@@ -13,9 +14,8 @@ import (
 const (
 	appContainerName = "app"
 	workVolumeName   = "work"
-	// defaultWorkingDir holds the durable working directory when the app
-	// names none. Substrate containers have no working-dir setting, so the
-	// app's own working dir is applied by vice-init once it lands.
+	// defaultWorkingDir holds the durable working directory when neither the
+	// app nor its image names one. The app then starts in "/", outside it.
 	defaultWorkingDir = "/de-app-work"
 	// wakeupPath matches vice-operator's readiness check.
 	wakeupPath = "/"
@@ -43,13 +43,25 @@ func imageRef(spec *opapi.AnalysisSpec) string {
 	return spec.Container.Image + ":" + spec.Container.Tag
 }
 
-// actorTemplate builds the analysis's template from a digest-pinned image.
-// Each analysis gets its own, because templates are immutable and take no
+// workingDir is where the analysis's durable working directory is mounted.
+// Substrate containers have no working-dir setting and start in the image's
+// WORKDIR, so an app whose spec names a different directory starts outside
+// its durable one.
+func workingDir(spec *opapi.AnalysisSpec, image images.Image) string {
+	dir := cmp.Or(spec.Container.WorkingDir, image.WorkingDir, defaultWorkingDir)
+	if dir != cmp.Or(image.WorkingDir, "/") {
+		log.Warnf("analysis %s starts in %q, outside its working directory %q, because Substrate always starts an app in its image's WORKDIR", spec.AnalysisID, cmp.Or(image.WorkingDir, "/"), dir)
+	}
+	return dir
+}
+
+// actorTemplate builds the analysis's template from a resolved image. Each
+// analysis gets its own, because templates are immutable and take no
 // per-actor settings.
-func (o *Operator) actorTemplate(spec *opapi.AnalysisSpec, r *store.Record, image string) *ateapi.ActorTemplate {
+func (o *Operator) actorTemplate(spec *opapi.AnalysisSpec, r *store.Record, image images.Image) *ateapi.ActorTemplate {
 	app := &ateapi.Container{
 		Name:  appContainerName,
-		Image: image,
+		Image: image.Ref,
 		Args:  spec.Container.Arguments,
 		Env:   o.env(spec, r),
 		WakeupProbe: &ateapi.WakeupProbe{HttpGet: &ateapi.HttpGetAction{
@@ -58,7 +70,7 @@ func (o *Operator) actorTemplate(spec *opapi.AnalysisSpec, r *store.Record, imag
 		}},
 		VolumeMounts: []*ateapi.VolumeMount{{
 			Name:      workVolumeName,
-			MountPath: cmp.Or(spec.Container.WorkingDir, defaultWorkingDir),
+			MountPath: workingDir(spec, image),
 		}},
 	}
 	if spec.Container.EntryPoint != "" {

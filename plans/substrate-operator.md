@@ -68,9 +68,10 @@ workloads compress better, and a real object store is slower.
 - **Images must be pinned by digest.** CreateActorTemplate rejects a tag
   ("changing the image invalidates snapshots"), so the operator resolves
   `image:tag` to a digest at launch.
-- **Containers have no working-dir or run-as-UID setting.** The app's working
-  directory has to be applied by `vice-init`, and `spec.container.uid` can't
-  be honored; the image's `USER` applies.
+- **Containers have no working-dir or run-as-UID setting.** atelet starts the
+  process in the image's `WORKDIR`, or `/` without one
+  (`cmd/atelet/oci.go`), and `spec.container.uid` can't be honored; the
+  image's `USER` applies.
 - **The router's HTTPS listener only reaches actor port 80.** Other ports need
   the CONNECT-TLS listener (8444), whose route timeout covers the whole tunnel.
   Most VICE images listen elsewhere (RStudio 8787, Jupyter 8888).
@@ -225,8 +226,8 @@ The transfers container is reached the same way, on its own port.
 | User               | Atespace `u-<first 20 hex of sha256(userID)>`; created on first launch, never deleted by the operator
 | Analysis           | Actor named `a-<externalID>` in the user's atespace
 | `AnalysisSpec`     | ActorTemplate `t-<externalID>`, one per analysis, golden snapshot disabled
-| `spec.container`   | The `app` container; `image:tag` pinned to a digest at launch (`images.Pin`)
-| Working directory  | A `durable_dir` volume mounted at the image's working dir
+| `spec.container`   | The `app` container; `image:tag` pinned to a digest at launch (`images.Resolve`)
+| Working directory  | A `durable_dir` volume at `spec.container.workingDir`, else the image's `WORKDIR`
 | Inputs and outputs | The `transfers` container (see [Data path](#data-path))
 | `spec.resources`   | `resources.limits`, clamped to the worker pool's per-worker size
 | `spec.gpu`         | Rejected with 422 (`features.gpu` is false)
@@ -236,10 +237,16 @@ gets its own. The golden snapshot is disabled because it would boot every
 template once at creation, holding a worker, for no gain: each template has
 exactly one actor.
 
-Substrate has no init containers. The `app` container's command is wrapped
-by `vice-init`, mounted from an `image` volume, which waits for the
-transfers container to report that inputs are staged and then execs the
-original entrypoint.
+Substrate creates the durable dir, so nothing has to prepare the working
+directory. An app whose spec names a working directory other than its
+image's `WORKDIR` still starts in the `WORKDIR`, outside its durable dir; the
+operator logs a warning at launch. If that turns up in practice, a small
+wrapper that changes directory and execs the entrypoint fixes it.
+
+Substrate has no init containers either, and the app isn't held until its
+inputs are staged: the transfers container downloads them while the app
+starts. JupyterLab and RStudio cope with files appearing late; an app that
+reads its inputs at startup would need a wrapper that waits.
 
 Substrate resources carry no labels. The operator keeps one ConfigMap per
 analysis in its own namespace, named for the external ID and labeled like
@@ -542,8 +549,9 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
    leader-run idle suspend; see The edge proxy for the live results. The
    login flow is tested against a fake token endpoint only; it needs a run
    against real Keycloak with the edge client registered (phase 5).
-4. **Data path.** `vice-transfers`, `vice-init`, the broker, terrain JWT
-   signing, egress policies. Spike 6 on QA first.
+4. **Data path.** `vice-transfers`, the broker, terrain JWT signing, egress
+   policies. Spike 6 (terrain throughput) is deferred: the broker reaches
+   terrain through an interface, so a data-info/iRODS backend can replace it.
 5. **Deployment.** Manifests in the deployments repo, including the
    wildcard route to the edge, the podCertificate volume, the operator's
    SPIFFE ID in the router's `ingressAllowedSPIFFEIDs`, `list` on pods in

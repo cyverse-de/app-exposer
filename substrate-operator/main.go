@@ -133,7 +133,7 @@ func run() error {
 	control := ateapi.NewControlClient(conn)
 	records := store.NewConfigMaps(k8s, namespace)
 	cache, leader, activity := state.NewCache(), &state.Leader{}, state.NewActivity(records, flushInterval)
-	deps := substrateop.Deps{ATE: control, Records: records, Kube: k8s, Pin: images.Pin, Cache: cache, Leader: leader, Activity: activity}
+	deps := substrateop.Deps{ATE: control, Records: records, Kube: k8s, Resolve: images.Resolve, Cache: cache, Leader: leader, Activity: activity}
 	if cfg.IdleCPUPercent > 0 {
 		sampler, err := cpustats.NewSampler(k8s, cpuCfg)
 		if err != nil {

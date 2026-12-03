@@ -56,7 +56,7 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	image, err := o.pin(ctx, imageRef(&spec))
+	image, err := o.resolve(ctx, imageRef(&spec))
 	if err != nil {
 		log.Warnf("launch of analysis %s: %v", spec.AnalysisID, err)
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "the analysis image could not be resolved to a digest")
