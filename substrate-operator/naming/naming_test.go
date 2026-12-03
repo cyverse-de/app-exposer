@@ -36,19 +36,3 @@ func TestAtespaceDistinguishesUsers(t *testing.T) {
 		t.Error("different users share an atespace")
 	}
 }
-
-func TestIsManaged(t *testing.T) {
-	tests := []struct {
-		atespace, actor string
-		want            bool
-	}{
-		{Atespace("alice"), Actor("x"), true},
-		{"ate-demo-counter", "my-counter-1", false},
-		{Atespace("alice"), "my-counter-1", false},
-	}
-	for _, tt := range tests {
-		if got := IsManaged(tt.atespace, tt.actor); got != tt.want {
-			t.Errorf("IsManaged(%q, %q) = %v, want %v", tt.atespace, tt.actor, got, tt.want)
-		}
-	}
-}

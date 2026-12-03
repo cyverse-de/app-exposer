@@ -1,4 +1,4 @@
-package operator
+package jobstatus
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNewStatusPublisher(t *testing.T) {
+func TestNewPublisher(t *testing.T) {
 	tests := []struct {
 		name      string
 		url       string
@@ -30,7 +30,7 @@ func TestNewStatusPublisher(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, err := NewStatusPublisher(tt.url, "test-host")
+			p, err := NewPublisher(tt.url, "test-host")
 			if tt.wantError {
 				assert.Error(t, err)
 				assert.Nil(t, p)
@@ -57,7 +57,7 @@ func TestStatusPublisherPublish(t *testing.T) {
 		serverBody   string
 		wantError    bool
 		wantPath     string
-		wantBody     StatusUpdatePayload
+		wantBody     UpdatePayload
 	}{
 		{
 			name:         "happy path running",
@@ -65,7 +65,7 @@ func TestStatusPublisherPublish(t *testing.T) {
 			message:      "deployment X is running",
 			serverStatus: http.StatusOK,
 			wantPath:     "/" + string(externalID) + "/status",
-			wantBody:     StatusUpdatePayload{Host: hostname, State: messaging.RunningState, Message: "deployment X is running"},
+			wantBody:     UpdatePayload{Host: hostname, State: messaging.RunningState, Message: "deployment X is running"},
 		},
 		{
 			name:         "happy path with base path",
@@ -74,7 +74,7 @@ func TestStatusPublisherPublish(t *testing.T) {
 			basePath:     "/job",
 			serverStatus: http.StatusAccepted,
 			wantPath:     "/job/" + string(externalID) + "/status",
-			wantBody:     StatusUpdatePayload{Host: hostname, State: messaging.SucceededState, Message: "done"},
+			wantBody:     UpdatePayload{Host: hostname, State: messaging.SucceededState, Message: "done"},
 		},
 		{
 			name:         "listener returns 500",
@@ -96,7 +96,7 @@ func TestStatusPublisherPublish(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var gotPath, gotMethod, gotContentType string
-			var gotBody StatusUpdatePayload
+			var gotBody UpdatePayload
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotPath = r.URL.Path
 				gotMethod = r.Method
@@ -110,7 +110,7 @@ func TestStatusPublisherPublish(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			p, err := NewStatusPublisher(srv.URL+tt.basePath, hostname)
+			p, err := NewPublisher(srv.URL+tt.basePath, hostname)
 			require.NoError(t, err)
 
 			err = p.Publish(context.Background(), externalID, tt.state, tt.message)
@@ -135,7 +135,7 @@ func TestStatusPublisherPublishContextCancelled(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	p, err := NewStatusPublisher(srv.URL, "test-host")
+	p, err := NewPublisher(srv.URL, "test-host")
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())

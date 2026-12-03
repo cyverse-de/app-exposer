@@ -36,8 +36,3 @@ func Actor(externalID string) string {
 func Template(externalID string) string {
 	return TemplatePrefix + strings.ToLower(externalID)
 }
-
-// IsManaged reports whether an actor in atespace was created by the operator.
-func IsManaged(atespace, actor string) bool {
-	return strings.HasPrefix(atespace, AtespacePrefix) && strings.HasPrefix(actor, ActorPrefix)
-}

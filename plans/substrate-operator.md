@@ -118,7 +118,7 @@ Packages, all under `substrate-operator/` (paths relative to it):
 | `naming`             | Atespace, template and actor names from analysis identity
 | `store`              | The per-analysis record, one ConfigMap each
 | `images`             | Pinning image tags to digests
-| `state`              | The actor poller, the analysis cache, the status publisher (phase 2)
+| `state`              | The actor poller, the analysis cache, the Lease-elected status publisher
 | `edge`               | The edge proxy, loading page, activity tracking, idle suspend (phase 3)
 | `broker`             | The data broker: actor JWT in, DE JWT out, forwarding to terrain (phase 4)
 | `cmd/vice-transfers` | The in-sandbox transfers container (phase 4)
@@ -268,6 +268,11 @@ and restart it; here the whole analysis stops. The operator:
 2. keeps the actor for a grace period, so an admin can revert it to its last
    snapshot.
 
+A worker restart also crashes every actor it was running ("worker restarted
+while hosting the actor"); after a host reboot on 2026-12-03,
+`kubectl ate revert actor` returned each one to `SUSPENDED` at its last
+snapshot, and they resumed normally.
+
 Automatic revert-and-resume could loop on a workload that always exceeds its
 limit, so it isn't in the first version. Raising the actor's limit above
 the kernel's working set doesn't help either, because the limit is the
@@ -298,18 +303,55 @@ nodes go away.
 
 ## State and status
 
-Substrate has no watch API. A single leader-elected poller (a Kubernetes
-Lease) calls `ListActors` per managed atespace every few seconds and rebuilds
-the analysis cache. The listing and describe routes read the cache, so
-app-exposer's reconciler never causes ateapi fan-out.
+Substrate has no watch API, so the operator polls. The cache lives in memory
+and is rebuilt from scratch, so replicas stay stateless: durable state lives
+only in the record ConfigMaps and in Substrate.
 
-On each transition the poller publishes to job-status-listener through
-`operator.StatusPublisher`, as vice-operator does:
-- Running on the first `RUNNING`;
-- Completed when an analysis is deleted after save-and-exit;
-- Failed on `CRASHED`.
+- **Polling.** Every replica polls on its own, every few seconds
+  (`--poll-interval`, default 5s). Each poll lists the record ConfigMaps and
+  calls `ListActors` once with no atespace, paging through every actor, then
+  rebuilds the cache by joining the two. Each replica makes one paginated
+  call per interval however many users there are, instead of one call per
+  atespace.
+- **Permission.** Listing across atespaces needs global viewer or owner; the
+  operator's global owner grant ([Talking to Substrate](#talking-to-substrate))
+  covers it. Tested on the local cluster on 2026-12-03:
+  - an atespace editor can list its own atespace but gets `PermissionDenied`
+    (`can_list_actors` on `global:root`) across atespaces;
+  - a global viewer can list across atespaces and is denied suspend.
+- **Reads.** List, get, url-ready and capacity read the cache, so
+  app-exposer's reconciler and listings never cause ateapi fan-out.
+  - Until its first full poll, a replica answers them with 503 rather than
+    an empty listing.
+  - Launch, suspend, resume and delete put the actor the RPC returned into
+    the handling replica's cache, so it reads its own writes. Other replicas
+    catch up on their next poll.
+  - A cache miss on a single analysis, such as one another replica launched
+    since the last poll, is read live rather than reported missing.
+  - A record with no actor reads as `stopping`; that happens briefly partway
+    through a launch or a delete.
+- **Publishing.** Only the replica that holds a Kubernetes Lease publishes,
+  as vice-operator's status informer does. It compares each poll's states
+  with the last ones it published and sends transitions to job-status-listener
+  through `StatusPublisher`. A new leader starts with no last states, so it
+  republishes each analysis's current status once. As with vice-operator,
+  duplicates around a leader handoff are bounded but possible.
+- **DE mapping.** One function maps `AnalysisState` to the DE job status:
+  - Running on the first `running`;
+  - Completed when an analysis leaves the cache after a delete or
+    save-and-exit;
+  - Failed on `failed` (`CRASHED`);
+  - nothing for `suspending`, `suspended` or `resuming`, so the DE status
+    stays Running.
 
-Suspension publishes nothing; the DE status stays Running.
+  The poller sees every transition, including resumes started by the
+  router's request parking and crashes, so new DE states for suspension
+  would change only this function and app-exposer's reconciler mapping (see
+  [Open questions](#open-questions)).
+- **No database.** The cache is a map behind a `sync.RWMutex`: a few
+  thousand rows, rebuilt each poll and read with the six equality filters.
+  An embedded database such as DuckDB would need cgo, which the
+  `CGO_ENABLED=0` build rules out, and would add nothing over a map.
 
 ## Capacity
 
@@ -399,17 +441,25 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
    suspend, resume and delete worked against the local k0s Substrate. Logs,
    sessions, logout and the file-transfer routes answer 501. List and get
    still call ateapi per request.
-2. **State.** The leader-elected poller and analysis cache behind list and
-   get, status publishing to job-status-listener (after moving
-   `StatusPublisher` out of `operator`), re-driving a resume lost to an
-   operator restart, and worker logs.
+2. **State — done (2026-12-03).** The per-replica poller and in-memory cache
+   behind list, get, url-ready, instances and capacity; Lease-elected status
+   publishing through the new shared `jobstatus` package (the publisher and
+   the Lease loop, both moved out of `operator` so vice-operator uses the
+   same code); re-driving resumes lost to an operator restart
+   (`--pending-resume-after`); and worker logs. On the local k0s cluster a
+   JupyterLab analysis published Running once, nothing on suspend or resume,
+   Failed when its worker pod was deleted, nothing on deleting it afterwards;
+   a second analysis was republished as Running after an operator restart
+   and published Completed on delete. SIGTERM releases the Lease.
 3. **Edge proxy.** Router dialing, Keycloak login and allowed users, the
    loading page, explicit resume, activity tracking and idle suspend.
 4. **Data path.** `vice-transfers`, `vice-init`, the broker, terrain JWT
    signing, egress policies. Spike 6 on QA first.
 5. **Deployment.** Manifests in the deployments repo; registration with
    `vice-operator-tool add`, last in priority or draining until it should
-   take general traffic.
+   take general traffic. The operator's Kubernetes RBAC: ConfigMaps and
+   Leases in its own namespace, and `get` on `pods/log` in the worker pool
+   namespaces.
 6. **End to end** on the local k0s cluster: JupyterLab launch → idle suspend
    → browser resume → save-and-exit.
 
@@ -420,6 +470,10 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
   once retention runs out, but nothing at the suspend itself. A notice needs a
   new sent-status column in de-database's notification statuses, a new
   `WarningKind` in app-exposer, and a notification-agent template.
+- New DE job states for suspension (likely before release). Besides the
+  operator's mapping function, they need new `messaging.JobState` values,
+  de-database's job statuses, job-status-listener, app-exposer's reconciler
+  mapping (`reconciler/reconciler.go`) and the UI.
 - The idle-suspend default, and whether apps can opt out.
 - Whether a `CRASHED` analysis should offer the user a "restore to last
   suspend" button rather than failing.

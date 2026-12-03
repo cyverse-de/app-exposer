@@ -8,15 +8,18 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/cyverse-de/app-exposer/common"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
+	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/labstack/echo/v4"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/client-go/kubernetes"
 )
 
 var log = common.Log
@@ -39,23 +42,50 @@ type Config struct {
 	// ResumeTimeout bounds a background resume, including the first boot's
 	// image pull.
 	ResumeTimeout time.Duration
+	// PendingResumeAfter is how long an analysis may wait for its first
+	// resume before the leader starts it again.
+	PendingResumeAfter time.Duration
 }
 
 // ImagePinner pins an image reference to a digest; images.Pin in production.
 type ImagePinner func(ctx context.Context, ref string) (string, error)
+
+// Deps are the Operator's collaborators.
+type Deps struct {
+	ATE     ateapi.ControlClient
+	Records *store.ConfigMaps
+	// Kube reads worker pod logs.
+	Kube   kubernetes.Interface
+	Pin    ImagePinner
+	Cache  *state.Cache
+	Leader *state.Leader
+}
 
 // Operator serves the v1 API over a Substrate control client and a record
 // store.
 type Operator struct {
 	ate        ateapi.ControlClient
 	store      *store.ConfigMaps
+	kube       kubernetes.Interface
 	pin        ImagePinner
+	cache      *state.Cache
+	leader     *state.Leader
 	cfg        Config
 	baseDomain string
+
+	// resuming holds the analyses with a background resume in flight, so a
+	// repeated request doesn't start a second one.
+	resuming sync.Map
+	// redrivenAt is when the leader last restarted each pending analysis.
+	// Only the poller's goroutine touches it.
+	redrivenAt map[opapi.AnalysisID]time.Time
 }
 
 // New returns an Operator.
-func New(ate ateapi.ControlClient, records *store.ConfigMaps, pin ImagePinner, cfg Config) (*Operator, error) {
+func New(d Deps, cfg Config) (*Operator, error) {
+	if d.ATE == nil || d.Records == nil || d.Kube == nil || d.Pin == nil || d.Cache == nil || d.Leader == nil {
+		return nil, fmt.Errorf("every operator dependency is required")
+	}
 	u, err := url.Parse(cfg.FrontendBaseURL)
 	if err != nil || u.Host == "" {
 		return nil, fmt.Errorf("frontend base URL %q must be an absolute URL", cfg.FrontendBaseURL)
@@ -66,7 +96,20 @@ func New(ate ateapi.ControlClient, records *store.ConfigMaps, pin ImagePinner, c
 	if cfg.MaxResources.CPUMillicores < cfg.DefaultResources.CPUMillicores || cfg.MaxResources.MemoryBytes < cfg.DefaultResources.MemoryBytes {
 		return nil, fmt.Errorf("maximum resources must be at least the defaults")
 	}
-	return &Operator{ate: ate, store: records, pin: pin, cfg: cfg, baseDomain: u.Host}, nil
+	if cfg.ResumeTimeout <= 0 || cfg.PendingResumeAfter <= 0 {
+		return nil, fmt.Errorf("resume timeout and pending-resume delay must be positive")
+	}
+	return &Operator{
+		ate:        d.ATE,
+		store:      d.Records,
+		kube:       d.Kube,
+		pin:        d.Pin,
+		cache:      d.Cache,
+		leader:     d.Leader,
+		cfg:        cfg,
+		baseDomain: u.Host,
+		redrivenAt: map[opapi.AnalysisID]time.Time{},
+	}, nil
 }
 
 // features is what /v1/info advertises and launch enforces.
@@ -106,6 +149,15 @@ func (o *Operator) RegisterRoutes(g *echo.Group) {
 
 func notImplemented(echo.Context) error {
 	return echo.NewHTTPError(http.StatusNotImplemented, "not implemented by substrate-operator yet")
+}
+
+// requireSynced fails with 503 until the first poll has filled the cache, so
+// a restarted replica never answers with an empty listing.
+func (o *Operator) requireSynced() error {
+	if !o.cache.Synced() {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "the operator is still loading analysis state; retry shortly")
+	}
+	return nil
 }
 
 // accessURL is where users reach the analysis with the given subdomain.

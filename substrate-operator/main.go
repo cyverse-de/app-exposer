@@ -4,16 +4,23 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cyverse-de/app-exposer/common"
+	"github.com/cyverse-de/app-exposer/jobstatus"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorauth"
 	"github.com/cyverse-de/app-exposer/substrate-operator/ate"
 	"github.com/cyverse-de/app-exposer/substrate-operator/images"
+	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/cyverse-de/app-exposer/substrate-operator/substrateop"
 	"github.com/labstack/echo/v4"
@@ -26,6 +33,9 @@ import (
 )
 
 var log = common.Log
+
+// shutdownTimeout bounds how long in-flight API requests get on shutdown.
+const shutdownTimeout = 10 * time.Second
 
 func main() {
 	if err := run(); err != nil {
@@ -47,6 +57,9 @@ func run() error {
 		clientID         string
 		adminRole        string
 		adminEntitlement string
+		pollInterval     time.Duration
+		listenerURL      string
+		lease            jobstatus.LeaseConfig
 	)
 	flag.IntVar(&port, "port", 60001, "Listen port for the operator API")
 	flag.StringVar(&logLevel, "log-level", "info", "Log level")
@@ -65,6 +78,11 @@ func run() error {
 	flag.Int64Var(&cfg.MaxResources.CPUMillicores, "max-cpu-millicores", 4000, "Largest CPU grant; at most one worker's capacity")
 	flag.Int64Var(&cfg.MaxResources.MemoryBytes, "max-memory-bytes", 16<<30, "Largest memory grant; at most one worker's capacity")
 	flag.DurationVar(&cfg.ResumeTimeout, "resume-timeout", 15*time.Minute, "Bound on a background resume, including a first boot's image pull")
+	flag.DurationVar(&cfg.PendingResumeAfter, "pending-resume-after", 2*time.Minute, "How long an analysis may wait for its first resume before the leader starts it again")
+	flag.DurationVar(&pollInterval, "poll-interval", 5*time.Second, "How often to refresh analysis state from Substrate")
+	flag.StringVar(&listenerURL, "status-listener-url", "", "Base URL of job-status-listener; empty disables status publishing, leaving app-exposer's reconciler as the only status source")
+	flag.StringVar(&lease.Namespace, "status-lease-namespace", "", "Namespace for the leader-election Lease (defaults to --namespace)")
+	flag.StringVar(&lease.Name, "status-lease-name", "substrate-operator-leader", "Name of the Lease that elects the replica that publishes status and restarts lost resumes")
 	flag.BoolVar(&apiAuth, "api-auth", true, "Require OIDC bearer tokens on the API")
 	flag.StringVar(&issuerURL, "api-auth-issuer-url", "", "OIDC issuer URL for API auth")
 	flag.StringVar(&clientID, "api-auth-client-id", "", "Expected client ID (azp claim) for API auth")
@@ -91,10 +109,62 @@ func run() error {
 	}
 	defer common.LogClose("ateapi connection", conn)
 
-	op, err := substrateop.New(ateapi.NewControlClient(conn), store.NewConfigMaps(k8s, namespace), images.Pin, cfg)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	ate := ateapi.NewControlClient(conn)
+	records := store.NewConfigMaps(k8s, namespace)
+	cache, leader := state.NewCache(), &state.Leader{}
+	op, err := substrateop.New(substrateop.Deps{ATE: ate, Records: records, Kube: k8s, Pin: images.Pin, Cache: cache, Leader: leader}, cfg)
 	if err != nil {
 		return err
 	}
+
+	if lease.Identity, err = os.Hostname(); err != nil {
+		return fmt.Errorf("the leader-election Lease needs the pod's hostname as its identity: %w", err)
+	}
+	if lease.Namespace == "" {
+		lease.Namespace = namespace
+	}
+	lease.Clientset = k8s
+	observers := []state.Observer{op.RedrivePending}
+	if listenerURL != "" {
+		// The Host field tells the status pipeline which operator sent an update.
+		host := cfg.ClusterName
+		if host == "" {
+			host = lease.Identity
+		}
+		pub, err := jobstatus.NewPublisher(listenerURL, host)
+		if err != nil {
+			return err
+		}
+		observers = append(observers, state.NewStatusPublisher(pub, leader).Observe)
+	} else {
+		log.Info("--status-listener-url is empty; status publishing is disabled")
+	}
+	poller := state.NewPoller(ate, records, cache, pollInterval, observers...)
+	if err := firstPoll(ctx, poller, pollInterval); err != nil {
+		return err
+	}
+	go poller.Run(ctx)
+
+	leaderDone := make(chan struct{})
+	go func() {
+		defer close(leaderDone)
+		if err := jobstatus.RunWhileLeader(ctx, lease, leader.Lead); err != nil && !errors.Is(err, context.Canceled) {
+			log.Errorf("leader election stopped; this replica will no longer publish status: %v", err)
+		}
+	}()
+	// Waiting lets leader election release the Lease, so another replica
+	// takes over at once instead of after the Lease expires.
+	defer func() {
+		stop()
+		select {
+		case <-leaderDone:
+		case <-time.After(shutdownTimeout):
+			log.Warn("leader election didn't stop in time; the Lease will expire on its own")
+		}
+	}()
 
 	provider, err := operatorauth.DiscoverProvider(context.Background(), issuerURL, apiAuth)
 	if err != nil {
@@ -108,7 +178,36 @@ func run() error {
 		api.Use(operatorauth.BearerAuthMiddleware(verifier, clientID, nil, adminRole, operatorauth.ParseAdminEntitlements(adminEntitlement)))
 	}
 	op.RegisterRoutes(api)
-	return e.Start(fmt.Sprintf(":%d", port))
+
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := e.Shutdown(shutdownCtx); err != nil {
+			log.Errorf("shutting down the API listener: %v", err)
+		}
+	}()
+	if err := e.Start(fmt.Sprintf(":%d", port)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// firstPoll blocks until a poll succeeds, so the API never serves an empty
+// cache and a misconfiguration shows up in the logs before traffic arrives.
+func firstPoll(ctx context.Context, p *state.Poller, retryInterval time.Duration) error {
+	for {
+		err := p.Poll(ctx)
+		if err == nil {
+			return nil
+		}
+		log.Errorf("the first poll of analysis state failed; the API starts once one succeeds: %v", err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(retryInterval):
+		}
+	}
 }
 
 func kubeClient(kubeconfig string) (kubernetes.Interface, error) {

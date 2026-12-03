@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/cyverse-de/app-exposer/constants"
+	"github.com/cyverse-de/app-exposer/jobstatus"
 	"github.com/cyverse-de/messaging/v12"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,28 +15,12 @@ import (
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
-	"k8s.io/client-go/tools/leaderelection"
-	"k8s.io/client-go/tools/leaderelection/resourcelock"
 )
-
-// Lease tuning matches the controller-runtime defaults — short enough that
-// failover takes ~15s, long enough to ride out brief API-server hiccups
-// without thrashing.
-const (
-	statusLeaseDuration = 15 * time.Second
-	statusRenewDeadline = 10 * time.Second
-	statusRetryPeriod   = 2 * time.Second
-)
-
-// leaderLoopBackoff is the pause between leader-election attempts when the
-// previous attempt returned (lost leadership or failed to acquire). Keeps the
-// loop from hot-spinning if the API server briefly rejects lease writes.
-const leaderLoopBackoff = 5 * time.Second
 
 // StatusInformerConfig wires up StatusInformer. All fields are required.
 type StatusInformerConfig struct {
 	Clientset      kubernetes.Interface
-	Publisher      *StatusPublisher
+	Publisher      *jobstatus.Publisher
 	Namespace      string // namespace to watch for VICE deployments
 	LeaseNamespace string // namespace to hold the coordination lease
 	LeaseName      string // lease object name (shared across operator replicas)
@@ -84,55 +68,15 @@ func NewStatusInformer(cfg StatusInformerConfig) (*StatusInformer, error) {
 // Run blocks until ctx is done. Repeatedly attempts to acquire leadership; the
 // informer only runs while this replica holds the lease.
 func (s *StatusInformer) Run(ctx context.Context) error {
-	lock := &resourcelock.LeaseLock{
-		LeaseMeta: metav1.ObjectMeta{
-			Name:      s.cfg.LeaseName,
-			Namespace: s.cfg.LeaseNamespace,
-		},
-		Client: s.cfg.Clientset.CoordinationV1(),
-		LockConfig: resourcelock.ResourceLockConfig{
-			Identity: s.cfg.Identity,
-		},
-	}
-
-	for {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
-			Lock:            lock,
-			LeaseDuration:   statusLeaseDuration,
-			RenewDeadline:   statusRenewDeadline,
-			RetryPeriod:     statusRetryPeriod,
-			ReleaseOnCancel: true,
-			Name:            s.cfg.LeaseName,
-			Callbacks: leaderelection.LeaderCallbacks{
-				OnStartedLeading: func(leaderCtx context.Context) {
-					log.Infof("acquired status-publisher leadership (identity=%s); starting informer", s.cfg.Identity)
-					s.resetState()
-					s.runInformer(leaderCtx)
-				},
-				OnStoppedLeading: func() {
-					log.Warnf("lost status-publisher leadership (identity=%s); informer stopped", s.cfg.Identity)
-				},
-				OnNewLeader: func(identity string) {
-					if identity != s.cfg.Identity {
-						log.Infof("observed new status-publisher leader: %s", identity)
-					}
-				},
-			},
-		})
-
-		// RunOrDie returned — either leadership was lost or ctx is done.
-		// Pause briefly so we don't hot-loop if the API server is rejecting
-		// lease writes.
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(leaderLoopBackoff):
-		}
-	}
+	return jobstatus.RunWhileLeader(ctx, jobstatus.LeaseConfig{
+		Clientset: s.cfg.Clientset,
+		Namespace: s.cfg.LeaseNamespace,
+		Name:      s.cfg.LeaseName,
+		Identity:  s.cfg.Identity,
+	}, func(leaderCtx context.Context) {
+		s.resetState()
+		s.runInformer(leaderCtx)
+	})
 }
 
 // resetState clears the in-memory phase cache. Called when this replica

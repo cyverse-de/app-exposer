@@ -171,22 +171,21 @@ func (f *Control) DeleteActor(_ context.Context, r *ateapi.DeleteActorRequest, _
 }
 
 func (f *Control) ResumeActor(_ context.Context, r *ateapi.ResumeActorRequest, _ ...grpc.CallOption) (*ateapi.ResumeActorResponse, error) {
-	return transition(f, r.GetActor(), ateapi.ActorState_ACTOR_STATE_RUNNING, func(a *ateapi.Actor) (*ateapi.ResumeActorResponse, error) {
-		resumed := a.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RUNNING
-		return &ateapi.ResumeActorResponse{Actor: a, Resumed: resumed}, nil
+	return transition(f, r.GetActor(), ateapi.ActorState_ACTOR_STATE_RUNNING, func(a *ateapi.Actor, from ateapi.ActorState) *ateapi.ResumeActorResponse {
+		return &ateapi.ResumeActorResponse{Actor: a, Resumed: from != ateapi.ActorState_ACTOR_STATE_RUNNING}
 	})
 }
 
 func (f *Control) SuspendActor(_ context.Context, r *ateapi.SuspendActorRequest, _ ...grpc.CallOption) (*ateapi.SuspendActorResponse, error) {
-	return transition(f, r.GetActor(), ateapi.ActorState_ACTOR_STATE_SUSPENDED, func(a *ateapi.Actor) (*ateapi.SuspendActorResponse, error) {
-		a.Status.Snapshots = append(a.Status.Snapshots, &ateapi.Snapshot{Generation: int32(len(a.Status.Snapshots) + 1)})
-		return &ateapi.SuspendActorResponse{Actor: a}, nil
+	return transition(f, r.GetActor(), ateapi.ActorState_ACTOR_STATE_SUSPENDED, func(a *ateapi.Actor, _ ateapi.ActorState) *ateapi.SuspendActorResponse {
+		return &ateapi.SuspendActorResponse{Actor: a}
 	})
 }
 
 // transition moves a running or suspended actor to state, as the real API
-// does for resume and suspend; other states are FailedPrecondition.
-func transition[T any](f *Control, ref *ateapi.ObjectRef, to ateapi.ActorState, respond func(*ateapi.Actor) (T, error)) (T, error) {
+// does for resume and suspend; other states are FailedPrecondition. Suspending
+// adds a snapshot. respond gets a copy of the updated actor and its old state.
+func transition[T any](f *Control, ref *ateapi.ObjectRef, to ateapi.ActorState, respond func(a *ateapi.Actor, from ateapi.ActorState) T) (T, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var zero T
@@ -200,10 +199,13 @@ func transition[T any](f *Control, ref *ateapi.ObjectRef, to ateapi.ActorState, 
 	default:
 		return zero, status.Errorf(codes.FailedPrecondition, "actor %s is %v", k, a.GetStatus().GetState())
 	}
-	resp, err := respond(a)
+	from := a.GetStatus().GetState()
+	if to == ateapi.ActorState_ACTOR_STATE_SUSPENDED {
+		a.Status.Snapshots = append(a.Status.Snapshots, &ateapi.Snapshot{Generation: int32(len(a.Status.Snapshots) + 1)})
+	}
 	a.Status.State = to
 	a.Metadata.UpdateTime = timestamppb.Now()
-	return resp, err
+	return respond(proto.CloneOf(a), from), nil
 }
 
 func (f *Control) ListWorkers(context.Context, *ateapi.ListWorkersRequest, ...grpc.CallOption) (*ateapi.ListWorkersResponse, error) {

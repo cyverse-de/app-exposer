@@ -13,6 +13,7 @@ import (
 
 	"github.com/cyverse-de/app-exposer/common"
 	"github.com/cyverse-de/app-exposer/constants"
+	"github.com/cyverse-de/app-exposer/jobstatus"
 	"github.com/cyverse-de/app-exposer/operator"
 	"github.com/cyverse-de/app-exposer/operatorauth"
 	"github.com/cyverse-de/app-exposer/vicebuild"
@@ -601,7 +602,7 @@ func startStatusInformer(clientset kubernetes.Interface, namespace, listenerURL,
 		host = identity
 	}
 
-	publisher, err := operator.NewStatusPublisher(listenerURL, host)
+	publisher, err := jobstatus.NewPublisher(listenerURL, host)
 	if err != nil {
 		log.Fatalf("status informer: %v", err)
 	}

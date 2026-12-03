@@ -9,6 +9,7 @@ import (
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorapi/v1/conformance"
 	"github.com/cyverse-de/app-exposer/substrate-operator/atefake"
+	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/labstack/echo/v4"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
@@ -29,23 +30,39 @@ func testWorker() *ateapi.Worker {
 	}
 }
 
-func newTestOperator(t *testing.T, ate *atefake.Control) (*Operator, *echo.Echo) {
+// testOperator is an Operator over fakes, with its cache synced by one poll.
+type testOperator struct {
+	*Operator
+	e      *echo.Echo
+	poller *state.Poller
+	leader *state.Leader
+}
+
+func newTestOperator(t *testing.T, ate *atefake.Control, observers ...state.Observer) *testOperator {
 	t.Helper()
-	op, err := New(ate, store.NewConfigMaps(fake.NewClientset(), "substrate"), fakePin, Config{
-		ClusterName:      "test",
-		UserSuffix:       "@example.org",
-		FrontendBaseURL:  "https://cyverse.run",
-		WorkerSelector:   workerLabels,
-		DefaultResources: opapi.GrantedResources{CPUMillicores: 1000, MemoryBytes: 2 << 30},
-		MaxResources:     opapi.GrantedResources{CPUMillicores: 4000, MemoryBytes: 8 << 30},
-		ResumeTimeout:    time.Minute,
+	kube := fake.NewClientset()
+	records := store.NewConfigMaps(kube, "substrate")
+	cache, leader := state.NewCache(), &state.Leader{}
+	op, err := New(Deps{ATE: ate, Records: records, Kube: kube, Pin: fakePin, Cache: cache, Leader: leader}, Config{
+		ClusterName:        "test",
+		UserSuffix:         "@example.org",
+		FrontendBaseURL:    "https://cyverse.run",
+		WorkerSelector:     workerLabels,
+		DefaultResources:   opapi.GrantedResources{CPUMillicores: 1000, MemoryBytes: 2 << 30},
+		MaxResources:       opapi.GrantedResources{CPUMillicores: 4000, MemoryBytes: 8 << 30},
+		ResumeTimeout:      time.Minute,
+		PendingResumeAfter: time.Minute,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	poller := state.NewPoller(ate, records, cache, time.Hour, observers...)
+	if err := poller.Poll(t.Context()); err != nil {
+		t.Fatalf("first poll: %v", err)
+	}
 	e := echo.New()
 	op.RegisterRoutes(e.Group(opapi.PathPrefix))
-	return op, e
+	return &testOperator{Operator: op, e: e, poller: poller, leader: leader}
 }
 
 // fakePin pins every image to the same digest without a registry.
@@ -68,6 +85,6 @@ func testSpec(id opapi.AnalysisID) opapi.AnalysisSpec {
 }
 
 func TestConformance(t *testing.T) {
-	_, e := newTestOperator(t, atefake.New(testWorker()))
-	conformance.Run(t, conformance.Harness{Handler: e, NewSpec: testSpec})
+	op := newTestOperator(t, atefake.New(testWorker()))
+	conformance.Run(t, conformance.Harness{Handler: op.e, NewSpec: testSpec})
 }

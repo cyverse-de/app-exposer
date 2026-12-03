@@ -11,6 +11,7 @@ import (
 	"github.com/cyverse-de/app-exposer/common"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/substrate-operator/naming"
+	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/labstack/echo/v4"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
@@ -39,6 +40,9 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	}
 	if f := spec.UnsupportedFeature(o.features()); f != "" {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "this operator does not support the "+f+" feature the analysis needs")
+	}
+	if err := o.requireSynced(); err != nil {
+		return err
 	}
 	capacity, err := o.capacity(ctx)
 	if err != nil {
@@ -82,10 +86,13 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 		return ateError(err, "creating the actor")
 	}
 
-	o.resumeInBackground(rec)
 	if a, err := o.ate.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref}); err == nil {
 		actor = a
 	}
+	// Cached before the resume starts, so the resume's result can't be
+	// overwritten by this older view.
+	o.cache.Put(state.Entry{Record: *rec, Actor: actor})
+	o.resumeInBackground(rec)
 	// The analysis exists now, so the launch reports success even if the
 	// describe failed: a 5xx would send the scheduler to another operator.
 	return c.JSON(http.StatusCreated, o.describe(rec, actor))
@@ -162,6 +169,7 @@ func (o *Operator) HandleDelete(c echo.Context) error {
 		log.Errorf("analysis %s was deleted but its record was not; a retry will finish it: %v", id, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "deleting the analysis record failed; see operator logs")
 	}
+	o.cache.Remove(id)
 	return c.NoContent(http.StatusNoContent)
 }
 
@@ -192,12 +200,14 @@ func (o *Operator) HandleSuspend(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := o.ate.SuspendActor(ctx, &ateapi.SuspendActorRequest{
+	resp, err := o.ate.SuspendActor(ctx, &ateapi.SuspendActorRequest{
 		Actor:   actorRef(rec),
 		Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS},
-	}); err != nil {
+	})
+	if err != nil {
 		return ateError(err, "suspending")
 	}
+	o.cache.Put(state.Entry{Record: *rec, Actor: resp.GetActor()})
 	return c.NoContent(http.StatusAccepted)
 }
 
@@ -214,20 +224,29 @@ func (o *Operator) HandleResume(c echo.Context) error {
 	}
 	switch actor.GetStatus().GetState() {
 	case ateapi.ActorState_ACTOR_STATE_CRASHED, ateapi.ActorState_ACTOR_STATE_DELETING:
-		state, _ := analysisState(actor)
-		return echo.NewHTTPError(http.StatusConflict, "the analysis can't be resumed from state "+string(state))
+		s, _ := state.AnalysisState(actor)
+		return echo.NewHTTPError(http.StatusConflict, "the analysis can't be resumed from state "+string(s))
 	}
 	o.resumeInBackground(rec)
 	return c.NoContent(http.StatusAccepted)
 }
 
 // resumeInBackground resumes the actor without holding the request open: a
-// first boot includes pulling the image, which can take minutes.
+// first boot includes pulling the image, which can take minutes. A resume
+// already in flight for the analysis makes this a no-op.
 func (o *Operator) resumeInBackground(rec *store.Record) {
-	ref := actorRef(rec)
-	o.background("resuming analysis "+string(rec.AnalysisID), func(ctx context.Context) error {
-		_, err := o.ate.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: ref})
-		return err
+	if _, inFlight := o.resuming.LoadOrStore(rec.AnalysisID, struct{}{}); inFlight {
+		return
+	}
+	r := *rec
+	o.background("resuming analysis "+string(r.AnalysisID), func(ctx context.Context) error {
+		defer o.resuming.Delete(r.AnalysisID)
+		resp, err := o.ate.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: actorRef(&r)})
+		if err != nil {
+			return err
+		}
+		o.cache.Put(state.Entry{Record: r, Actor: resp.GetActor()})
+		return nil
 	})
 }
 

@@ -1,4 +1,4 @@
-package operator
+package jobstatus
 
 import (
 	"bytes"
@@ -18,40 +18,39 @@ import (
 
 // statusPublisherTimeout bounds a single POST to job-status-listener. The
 // listener is expected to publish to AMQP and return quickly; anything longer
-// suggests an unresponsive downstream and shouldn't stall the informer's event
+// suggests an unresponsive downstream and shouldn't stall the publishing
 // goroutine.
 const statusPublisherTimeout = 10 * time.Second
 
-// statusHTTPClient is used by StatusPublisher. Exposed as a package var so
+// statusHTTPClient is used by Publisher. Exposed as a package var so
 // tests can substitute a client whose Transport redirects to an httptest.Server.
 var statusHTTPClient = &http.Client{Timeout: statusPublisherTimeout}
 
-// StatusUpdatePayload is the body shape expected by job-status-listener's
+// UpdatePayload is the body shape expected by job-status-listener's
 // POST /{external-id}/status endpoint. Matches vice-status-listener's
-// payload so the listener doesn't need a new contract. Named to avoid
-// shadowing constants.AnalysisStatus, an unrelated apps-service enum.
-type StatusUpdatePayload struct {
+// payload so the listener doesn't need a new contract.
+type UpdatePayload struct {
 	Host    string             `json:"Host"`
 	State   messaging.JobState `json:"State"`
 	Message string             `json:"Message"`
 }
 
-// StatusPublisher posts VICE analysis status updates to job-status-listener.
+// Publisher posts VICE analysis status updates to job-status-listener.
 // One instance is shared across the operator process; safe for concurrent use.
 // The HTTP client lives at package scope (statusHTTPClient) so tests can
 // substitute it; capturing it on the struct would freeze the substitution
 // timing and lose that hook.
-type StatusPublisher struct {
+type Publisher struct {
 	baseURL  *url.URL
 	hostname string
 }
 
-// NewStatusPublisher parses listenerURL and returns a publisher that posts
+// NewPublisher parses listenerURL and returns a publisher that posts
 // updates to <listenerURL>/<external-id>/status. The hostname is sent as the
 // payload's Host field so the downstream pipeline can identify which
 // publisher emitted each update; pass the cluster name (or pod hostname) to
 // disambiguate multi-cluster operators.
-func NewStatusPublisher(listenerURL, hostname string) (*StatusPublisher, error) {
+func NewPublisher(listenerURL, hostname string) (*Publisher, error) {
 	u, err := url.Parse(listenerURL)
 	if err != nil {
 		return nil, fmt.Errorf("parsing status listener URL %q: %w", listenerURL, err)
@@ -59,7 +58,7 @@ func NewStatusPublisher(listenerURL, hostname string) (*StatusPublisher, error) 
 	if u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("status listener URL %q must include scheme and host", listenerURL)
 	}
-	return &StatusPublisher{
+	return &Publisher{
 		baseURL:  u,
 		hostname: hostname,
 	}, nil
@@ -68,8 +67,8 @@ func NewStatusPublisher(listenerURL, hostname string) (*StatusPublisher, error) 
 // Publish posts a single status update for the given external ID. Returns an
 // error if the request couldn't be sent or the listener returned a non-2xx/3xx
 // response; the caller decides whether to retry or drop the update.
-func (p *StatusPublisher) Publish(ctx context.Context, externalID constants.ExternalID, state messaging.JobState, message string) error {
-	body, err := json.Marshal(StatusUpdatePayload{
+func (p *Publisher) Publish(ctx context.Context, externalID constants.ExternalID, state messaging.JobState, message string) error {
+	body, err := json.Marshal(UpdatePayload{
 		Host:    p.hostname,
 		State:   state,
 		Message: message,

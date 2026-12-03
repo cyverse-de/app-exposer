@@ -12,40 +12,15 @@ import (
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/substrate-operator/atefake"
 	"github.com/cyverse-de/app-exposer/substrate-operator/naming"
+	"github.com/cyverse-de/app-exposer/substrate-operator/state"
+	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/labstack/echo/v4"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestAnalysisState(t *testing.T) {
-	snap := []*ateapi.Snapshot{{Generation: 1}}
-	tests := []struct {
-		state     ateapi.ActorState
-		snapshots []*ateapi.Snapshot
-		want      opapi.AnalysisState
-	}{
-		{ateapi.ActorState_ACTOR_STATE_SUSPENDED, nil, opapi.StatePending},
-		{ateapi.ActorState_ACTOR_STATE_RESUMING, nil, opapi.StateStarting},
-		{ateapi.ActorState_ACTOR_STATE_RUNNING, nil, opapi.StateRunning},
-		{ateapi.ActorState_ACTOR_STATE_SUSPENDING, snap, opapi.StateSuspending},
-		{ateapi.ActorState_ACTOR_STATE_SUSPENDED, snap, opapi.StateSuspended},
-		{ateapi.ActorState_ACTOR_STATE_RESUMING, snap, opapi.StateResuming},
-		{ateapi.ActorState_ACTOR_STATE_REVERTING, snap, opapi.StateResuming},
-		{ateapi.ActorState_ACTOR_STATE_CRASHED, snap, opapi.StateFailed},
-		{ateapi.ActorState_ACTOR_STATE_DELETING, snap, opapi.StateStopping},
-		{ateapi.ActorState_ACTOR_STATE_UNSPECIFIED, nil, opapi.StatePending},
-	}
-	for _, tt := range tests {
-		t.Run(tt.state.String(), func(t *testing.T) {
-			a := &ateapi.Actor{Status: &ateapi.ActorStatus{State: tt.state, Snapshots: tt.snapshots}}
-			if got, _ := analysisState(a); got != tt.want {
-				t.Errorf("got %s, want %s", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestGrantedResources(t *testing.T) {
-	op, _ := newTestOperator(t, atefake.New())
+	op := newTestOperator(t, atefake.New())
 	tests := []struct {
 		name string
 		ask  opapi.ResourceSpec
@@ -97,7 +72,7 @@ func waitForState(t *testing.T, ate *atefake.Control, spec opapi.AnalysisSpec, w
 
 func TestLifecycle(t *testing.T) {
 	ate := atefake.New(testWorker())
-	_, e := newTestOperator(t, ate)
+	e := newTestOperator(t, ate).e
 	spec := testSpec("lifecycle-1")
 	path := "/analyses/" + string(spec.AnalysisID)
 	atespace, actor := naming.Atespace(spec.UserID), naming.Actor(string(spec.ExternalID))
@@ -152,7 +127,7 @@ func TestLifecycle(t *testing.T) {
 
 func TestDescribeSuspended(t *testing.T) {
 	ate := atefake.New(testWorker())
-	_, e := newTestOperator(t, ate)
+	e := newTestOperator(t, ate).e
 	spec := testSpec("describe-1")
 	request(t, e, http.MethodPost, "/analyses", spec)
 	waitForState(t, ate, spec, ateapi.ActorState_ACTOR_STATE_RUNNING)
@@ -190,7 +165,7 @@ func TestCapacity(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, e := newTestOperator(t, atefake.New(tt.workers...))
+			e := newTestOperator(t, atefake.New(tt.workers...)).e
 			_, body := request(t, e, http.MethodGet, opapi.RouteCapacity, nil)
 			var c opapi.Capacity
 			if err := json.Unmarshal(body, &c); err != nil {
@@ -201,6 +176,41 @@ func TestCapacity(t *testing.T) {
 			}
 			if code, _ := request(t, e, http.MethodPost, "/analyses", testSpec("cap-1")); (tt.wantAvailable == 0) != (code == http.StatusConflict) {
 				t.Errorf("launch status %d with %d available slots", code, tt.wantAvailable)
+			}
+		})
+	}
+}
+
+func TestUnsyncedReads(t *testing.T) {
+	kube := fake.NewClientset()
+	op, err := New(Deps{
+		ATE: atefake.New(testWorker()), Records: store.NewConfigMaps(kube, "substrate"), Kube: kube,
+		Pin: fakePin, Cache: state.NewCache(), Leader: &state.Leader{},
+	}, Config{
+		FrontendBaseURL:    "https://cyverse.run",
+		WorkerSelector:     workerLabels,
+		DefaultResources:   opapi.GrantedResources{CPUMillicores: 1000, MemoryBytes: 2 << 30},
+		MaxResources:       opapi.GrantedResources{CPUMillicores: 4000, MemoryBytes: 8 << 30},
+		ResumeTimeout:      time.Minute,
+		PendingResumeAfter: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := echo.New()
+	op.RegisterRoutes(e.Group(opapi.PathPrefix))
+	tests := []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/analyses", nil},
+		{http.MethodGet, opapi.RouteCapacity, nil},
+		{http.MethodPost, "/analyses", testSpec("unsynced-1")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
+			if code, _ := request(t, e, tt.method, tt.path, tt.body); code != http.StatusServiceUnavailable {
+				t.Errorf("status %d before the first poll, want 503", code)
 			}
 		})
 	}

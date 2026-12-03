@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cyverse-de/app-exposer/constants"
+	"github.com/cyverse-de/app-exposer/jobstatus"
 	"github.com/cyverse-de/messaging/v12"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,13 +24,13 @@ import (
 // updates the informer actually emitted.
 type recordingListener struct {
 	mu       sync.Mutex
-	requests []StatusUpdatePayload
+	requests []jobstatus.UpdatePayload
 }
 
 func (r *recordingListener) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, _ := io.ReadAll(req.Body)
-		var status StatusUpdatePayload
+		var status jobstatus.UpdatePayload
 		_ = json.Unmarshal(body, &status)
 		r.mu.Lock()
 		r.requests = append(r.requests, status)
@@ -38,10 +39,10 @@ func (r *recordingListener) handler() http.Handler {
 	})
 }
 
-func (r *recordingListener) snapshot() []StatusUpdatePayload {
+func (r *recordingListener) snapshot() []jobstatus.UpdatePayload {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]StatusUpdatePayload, len(r.requests))
+	out := make([]jobstatus.UpdatePayload, len(r.requests))
 	copy(out, r.requests)
 	return out
 }
@@ -55,7 +56,7 @@ func newTestInformer(t *testing.T) (*StatusInformer, *recordingListener) {
 	srv := httptest.NewServer(rec.handler())
 	t.Cleanup(srv.Close)
 
-	publisher, err := NewStatusPublisher(srv.URL, "test-cluster")
+	publisher, err := jobstatus.NewPublisher(srv.URL, "test-cluster")
 	require.NoError(t, err)
 
 	informer, err := NewStatusInformer(StatusInformerConfig{
@@ -89,7 +90,7 @@ func deployment(externalID, name string, availableReplicas int32) *appsv1.Deploy
 
 func TestNewStatusInformerValidation(t *testing.T) {
 	cs := fake.NewSimpleClientset()
-	pub, err := NewStatusPublisher("http://example.org", "h")
+	pub, err := jobstatus.NewPublisher("http://example.org", "h")
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -246,7 +247,7 @@ func TestPublishIfChangedDoesNotCacheOnError(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	publisher, err := NewStatusPublisher(srv.URL, "h")
+	publisher, err := jobstatus.NewPublisher(srv.URL, "h")
 	require.NoError(t, err)
 	informer, err := NewStatusInformer(StatusInformerConfig{
 		Clientset:      fake.NewSimpleClientset(),
