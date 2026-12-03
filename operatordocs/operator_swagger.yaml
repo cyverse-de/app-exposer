@@ -355,6 +355,13 @@ definitions:
     type: object
   operatorclient.VICESpec:
     properties:
+      allowHTTPEgress:
+        description: |-
+          AllowHTTPEgress lets the analysis open outbound HTTP and HTTPS
+          connections. Operators that control egress per analysis block it
+          unless this is set; vice-operator's egress follows its network
+          policies and ignores it.
+        type: boolean
       analysisID:
         description: |-
           Identity. The subdomain is not carried; operators recompute it from
@@ -498,6 +505,14 @@ definitions:
         type: string
       port:
         type: integer
+      state:
+        description: |-
+          State and SuspendedAt carry the operator API's analysis state. Only
+          listings synthesized for operators other than vice-operator set them,
+          since vice-operator's analyses never suspend.
+        type: string
+      suspendedAt:
+        type: string
       user:
         type: integer
       userID:

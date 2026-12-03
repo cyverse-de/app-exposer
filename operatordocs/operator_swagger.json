@@ -1460,6 +1460,10 @@
         "operatorclient.VICESpec": {
             "type": "object",
             "properties": {
+                "allowHTTPEgress": {
+                    "description": "AllowHTTPEgress lets the analysis open outbound HTTP and HTTPS\nconnections. Operators that control egress per analysis block it\nunless this is set; vice-operator's egress follows its network\npolicies and ignores it.",
+                    "type": "boolean"
+                },
                 "analysisID": {
                     "description": "Identity. The subdomain is not carried; operators recompute it from\nUserID + ExternalID via common.Subdomain.",
                     "type": "string"
@@ -1651,6 +1655,13 @@
                 },
                 "port": {
                     "type": "integer"
+                },
+                "state": {
+                    "description": "State and SuspendedAt carry the operator API's analysis state. Only\nlistings synthesized for operators other than vice-operator set them,\nsince vice-operator's analyses never suspend.",
+                    "type": "string"
+                },
+                "suspendedAt": {
+                    "type": "string"
                 },
                 "user": {
                     "type": "integer"

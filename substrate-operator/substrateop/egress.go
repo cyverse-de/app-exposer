@@ -8,9 +8,8 @@ import (
 // egressPolicyName is the only name Substrate accepts for an actor's policy.
 const egressPolicyName = "default"
 
-// egressPolicy approximates VICE's open egress within what Substrate
-// allows: cleartext HTTP on port 80 and TLS passed through on 443, to any
-// host.
+// egressPolicy is the policy of an analysis that allows HTTP egress:
+// cleartext HTTP on port 80 and TLS passed through on 443, to any host.
 func egressPolicy(r *store.Record) *ateapi.EgressPolicy {
 	return &ateapi.EgressPolicy{
 		Metadata: &ateapi.ResourceMetadata{Atespace: r.Atespace, Name: egressPolicyName},

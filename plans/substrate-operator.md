@@ -284,7 +284,7 @@ worker's size.
 
 | v1 route                                             | Substrate calls
 |------------------------------------------------------|----------------------------------------------------------------------------------------------------
-| `POST /analyses`                                     | CreateAtespace (if new) → CreateActorTemplate → CreateActor → CreateActorEgressPolicy → ResumeActor
+| `POST /analyses`                                     | CreateAtespace (if new) → CreateActorTemplate → CreateActor → CreateActorEgressPolicy (if `allowHTTPEgress`) → ResumeActor
 | `GET /analyses`, `GET /analyses/{id}`                | The analysis cache (below); never a live fan-out
 | `DELETE /analyses/{id}`                              | DeleteActor, then DeleteActorTemplate; `NotFound` is success
 | `POST …/suspend`                                     | SuspendActor, async
@@ -494,16 +494,22 @@ What that means:
 - `save-and-exit` just deletes. So does expiry after the suspend retention,
   which calls it. Whatever the user didn't copy out is lost; the DE's
   expiry warnings need to say so for these analyses.
-- Each actor still gets an egress policy at launch, before the first resume:
-  `http "*"` on 80 and `tls_passthrough "*"` on 443. SSH, git over SSH,
+- **Egress is blocked by default** (decided 2026-12-03). Substrate's
+  egress router refuses any actor without an egress policy, so the operator
+  creates one only when the spec sets `allowHTTPEgress`. That policy, made
+  at launch before the first resume, allows `http "*"` on 80 and
+  `tls_passthrough "*"` on 443. Policies can't be added to an actor later,
+  so the choice is fixed at launch. Even when allowed, SSH, git over SSH,
   database protocols, outbound WebSockets and iRODS's own protocol (1247)
-  aren't available.
+  aren't available. app-exposer doesn't set the flag yet; where users or
+  apps choose it is open.
 
 Ways users can move files, for the user documentation:
 - **The app's own UI.** JupyterLab's file browser and RStudio's Files pane
   upload and download through the browser, over the edge proxy.
-- **Public URLs.** `curl`, `wget`, `git clone` over https, `pip`, `conda`.
-- **The Data Store over HTTPS.** WebDAV (davrods) on 443, or terrain's API
+- **Public URLs**, in analyses launched with `allowHTTPEgress`: `curl`,
+  `wget`, `git clone` over https, `pip`, `conda`.
+- **The Data Store over HTTPS**, with `allowHTTPEgress`. WebDAV (davrods) on 443, or terrain's API
   with a token. Both put the user's own Data Store credential in the
   sandbox, which they should treat as they would on any shared machine.
 - Not gocommands or iCommands: they need port 1247.
@@ -551,7 +557,7 @@ Every suspend uploads the actor's memory and its whole durable dir, so:
    against real Keycloak with the edge client registered (phase 5).
 4. **Data path — dropped (2026-12-03).** Built and tested end to end, then
    removed in favour of users moving their own files; see Files. What
-   remains is the per-actor egress policy and `save-and-exit` as a delete.
+   remains is the opt-in egress policy and `save-and-exit` as a delete.
 5. **Deployment.** Manifests in the deployments repo, including the
    wildcard route to the edge, the podCertificate volume, the operator's
    SPIFFE ID in the router's `ingressAllowedSPIFFEIDs`, `list` on pods in

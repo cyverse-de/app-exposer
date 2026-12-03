@@ -503,6 +503,12 @@ components:
           type: array
           items: { $ref: "#/components/schemas/MetadataAVU" }
         suspend: { $ref: "#/components/schemas/SuspendSpec" }
+        allowHTTPEgress:
+          type: boolean
+          default: false
+          description: >
+            Allow outbound HTTP and HTTPS. Operators that control egress per analysis
+            block it unless this is true; others ignore it.
 
     ContainerSpec:
       type: object

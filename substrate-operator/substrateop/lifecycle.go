@@ -85,13 +85,16 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	if err := ignoreExists(actor, err); err != nil {
 		return ateError(err, "creating the actor")
 	}
-	// The policy has to exist before the first resume: an actor without one
-	// has no egress at all.
-	if err := ignoreExists(o.ate.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{
-		Actor:        ref,
-		EgressPolicy: egressPolicy(rec),
-	})); err != nil {
-		return ateError(err, "creating the actor's egress policy")
+	// Substrate refuses all egress from an actor without a policy, which is
+	// the default. An allowed actor's policy has to exist before its first
+	// resume, and can't be added later.
+	if spec.AllowHTTPEgress {
+		if err := ignoreExists(o.ate.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{
+			Actor:        ref,
+			EgressPolicy: egressPolicy(rec),
+		})); err != nil {
+			return ateError(err, "creating the actor's egress policy")
+		}
 	}
 
 	if a, err := o.ate.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref}); err == nil {

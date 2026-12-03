@@ -91,9 +91,6 @@ func TestLifecycle(t *testing.T) {
 			if got := tmpl.GetContainers()[0].GetImage(); got != "quay.io/jupyter/base-notebook:latest@sha256:"+strings.Repeat("0", 64) {
 				t.Errorf("template image = %q", got)
 			}
-			if ate.EgressPolicy(atespace, actor) == nil {
-				t.Error("the launch created no egress policy")
-			}
 		}},
 		{"relaunch is idempotent", http.MethodPost, "/analyses", spec, http.StatusCreated, nil},
 		{"suspend", http.MethodPost, path + opapi.RouteSuspend, nil, http.StatusAccepted, func(t *testing.T) {

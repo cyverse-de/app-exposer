@@ -87,6 +87,12 @@ type AnalysisSpec struct {
 	// Suspend configures automatic suspension. Nil means the operator's
 	// default; operators whose Features.Suspend is false ignore it.
 	Suspend *SuspendSpec `json:"suspend,omitempty"`
+
+	// AllowHTTPEgress lets the analysis open outbound HTTP and HTTPS
+	// connections. Operators that control egress per analysis block it
+	// unless this is set; vice-operator's egress follows its network
+	// policies and ignores it.
+	AllowHTTPEgress bool `json:"allowHTTPEgress,omitempty"`
 }
 
 // ContainerSpec describes the interactive analysis container. Arguments is the
