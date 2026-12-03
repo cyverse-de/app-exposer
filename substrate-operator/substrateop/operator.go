@@ -5,6 +5,7 @@ package substrateop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -84,7 +85,7 @@ type Operator struct {
 // New returns an Operator.
 func New(d Deps, cfg Config) (*Operator, error) {
 	if d.ATE == nil || d.Records == nil || d.Kube == nil || d.Pin == nil || d.Cache == nil || d.Leader == nil {
-		return nil, fmt.Errorf("every operator dependency is required")
+		return nil, errors.New("every operator dependency is required")
 	}
 	u, err := url.Parse(cfg.FrontendBaseURL)
 	if err != nil || u.Host == "" {

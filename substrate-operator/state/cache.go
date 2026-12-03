@@ -81,6 +81,33 @@ func (c *Cache) Put(e Entry) {
 	c.writes[e.Record.AnalysisID] = localWrite{at: time.Now(), entry: &e}
 }
 
+// Update is Put for an analysis the cache still has. It returns false, and
+// changes nothing, once the analysis is gone, so a slow background call
+// can't bring back an analysis deleted meanwhile.
+func (c *Cache) Update(e Entry) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.entries[e.Record.AnalysisID]; !ok {
+		return false
+	}
+	c.entries[e.Record.AnalysisID] = e
+	c.writes[e.Record.AnalysisID] = localWrite{at: time.Now(), entry: &e}
+	return true
+}
+
+// Count returns how many analyses match.
+func (c *Cache) Count(match func(Entry) bool) int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	n := 0
+	for _, e := range c.entries {
+		if match(e) {
+			n++
+		}
+	}
+	return n
+}
+
 // Remove records that this replica deleted an analysis.
 func (c *Cache) Remove(id opapi.AnalysisID) {
 	c.mu.Lock()

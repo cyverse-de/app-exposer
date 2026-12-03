@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
+	"github.com/cyverse-de/app-exposer/substrate-operator/ate"
 	"github.com/cyverse-de/app-exposer/substrate-operator/state"
 	"github.com/cyverse-de/app-exposer/substrate-operator/store"
 	"github.com/labstack/echo/v4"
@@ -42,7 +43,7 @@ func (o *Operator) HandleCapacity(c echo.Context) error {
 
 func (o *Operator) capacity(ctx context.Context) (*opapi.Capacity, error) {
 	var cap opapi.Capacity
-	err := paginate(func(token string) (string, error) {
+	err := ate.Paginate(func(token string) (string, error) {
 		resp, err := o.ate.ListWorkers(ctx, &ateapi.ListWorkersRequest{Options: &ateapi.ListOptions{PageToken: token}})
 		if err != nil {
 			return "", err
@@ -71,14 +72,13 @@ func (o *Operator) capacity(ctx context.Context) (*opapi.Capacity, error) {
 
 // countRunning counts the analyses whose actors hold a worker.
 func (o *Operator) countRunning() int {
-	n := 0
-	for _, e := range o.cache.List() {
+	return o.cache.Count(func(e state.Entry) bool {
 		switch e.Actor.GetStatus().GetState() {
 		case ateapi.ActorState_ACTOR_STATE_RESUMING, ateapi.ActorState_ACTOR_STATE_RUNNING, ateapi.ActorState_ACTOR_STATE_SUSPENDING:
-			n++
+			return true
 		}
-	}
-	return n
+		return false
+	})
 }
 
 // HandleList lists the cached analyses matching the v1 equality filters.
@@ -168,7 +168,7 @@ func (o *Operator) HandlePutPermissions(c echo.Context) error {
 	}
 	if e, ok := o.cache.Get(rec.AnalysisID); ok {
 		e.Record = *rec
-		o.cache.Put(e)
+		o.cache.Update(e)
 	}
 	return c.JSON(http.StatusOK, opapi.Permissions{AllowedUsers: rec.AllowedUsers})
 }
@@ -208,18 +208,6 @@ func (o *Operator) lookup(c echo.Context) (state.Entry, error) {
 		return state.Entry{}, ateError(err, "describing the analysis")
 	}
 	return state.Entry{Record: *rec, Actor: actor}, nil
-}
-
-// paginate calls page with each page token until it returns an empty one.
-func paginate(page func(token string) (next string, err error)) error {
-	token := ""
-	for {
-		next, err := page(token)
-		if err != nil || next == "" {
-			return err
-		}
-		token = next
-	}
 }
 
 // matchesSelector reports whether labels has every key and value in selector.

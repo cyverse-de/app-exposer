@@ -90,8 +90,11 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 		actor = a
 	}
 	// Cached before the resume starts, so the resume's result can't be
-	// overwritten by this older view.
-	o.cache.Put(state.Entry{Record: *rec, Actor: actor})
+	// overwritten by this older view. Without an actor the entry would read
+	// as stopping, so a failed describe leaves it to the next poll.
+	if actor != nil {
+		o.cache.Put(state.Entry{Record: *rec, Actor: actor})
+	}
 	o.resumeInBackground(rec)
 	// The analysis exists now, so the launch reports success even if the
 	// describe failed: a 5xx would send the scheduler to another operator.
@@ -245,7 +248,7 @@ func (o *Operator) resumeInBackground(rec *store.Record) {
 		if err != nil {
 			return err
 		}
-		o.cache.Put(state.Entry{Record: r, Actor: resp.GetActor()})
+		o.cache.Update(state.Entry{Record: r, Actor: resp.GetActor()})
 		return nil
 	})
 }

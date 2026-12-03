@@ -333,9 +333,17 @@ only in the record ConfigMaps and in Substrate.
 - **Publishing.** Only the replica that holds a Kubernetes Lease publishes,
   as vice-operator's status informer does. It compares each poll's states
   with the last ones it published and sends transitions to job-status-listener
-  through `StatusPublisher`. A new leader starts with no last states, so it
-  republishes each analysis's current status once. As with vice-operator,
-  duplicates around a leader handoff are bounded but possible.
+  through `StatusPublisher`.
+  - Observers run on their own goroutine with the newest poll, so a slow
+    job-status-listener never holds up the cache.
+  - Followers track the analyses they see too, and remember ones that
+    disappear for a minute, so a new leader still reports deletions made
+    during the handoff. A new leader republishes each analysis's current
+    status once; as with vice-operator, duplicates around a handoff are
+    bounded but possible.
+  - Within a term nothing follows Failed. Across terms it can: app-exposer's
+    reconciler treats the cluster as the truth, so an admin reverting a
+    crashed analysis moves its job back to Running either way.
 - **DE mapping.** One function maps `AnalysisState` to the DE job status:
   - Running on the first `running`;
   - Completed when an analysis leaves the cache after a delete or

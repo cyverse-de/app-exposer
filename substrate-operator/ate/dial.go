@@ -1,6 +1,6 @@
 // Package ate connects substrate-operator to the Agent Substrate control API.
 // The operator uses the generated ateapi.ControlClient directly; this package
-// only builds the authenticated connection.
+// builds the authenticated connection and pages through list calls.
 package ate
 
 import (
@@ -73,3 +73,16 @@ func (f tokenFile) GetRequestMetadata(context.Context, ...string) (map[string]st
 }
 
 func (tokenFile) RequireTransportSecurity() bool { return true }
+
+// Paginate calls page with each page token, starting from none, until it
+// returns an empty next token or an error.
+func Paginate(page func(token string) (next string, err error)) error {
+	token := ""
+	for {
+		next, err := page(token)
+		if err != nil || next == "" {
+			return err
+		}
+		token = next
+	}
+}

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"time"
 
 	"github.com/cyverse-de/app-exposer/common"
@@ -77,8 +76,7 @@ func (p *Publisher) Publish(ctx context.Context, externalID constants.ExternalID
 		return fmt.Errorf("marshalling status payload: %w", err)
 	}
 
-	target := *p.baseURL
-	target.Path = path.Join(target.Path, string(externalID), "status")
+	target := p.baseURL.JoinPath(string(externalID), "status")
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
 	if err != nil {

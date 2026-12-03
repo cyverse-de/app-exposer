@@ -87,6 +87,8 @@ func TestStatusPublisher(t *testing.T) {
 	type poll struct {
 		entries []Entry
 		fail    bool
+		// follow runs the poll as a follower; a later leading poll starts a new term.
+		follow  bool
 		newTerm bool
 		want    []string
 	}
@@ -137,6 +139,20 @@ func TestStatusPublisher(t *testing.T) {
 		{"a record with no actor publishes nothing", []poll{
 			{entries: []Entry{{Record: store.Record{ExternalID: "a"}}}},
 		}},
+		{"a follower publishes nothing", []poll{
+			{entries: []Entry{analysis("a", running, 0)}, follow: true},
+			{follow: true},
+		}},
+		{"a new leader reports a deletion made during the handoff", []poll{
+			{entries: []Entry{analysis("a", running, 0)}, follow: true},
+			{follow: true},
+			{want: []string{"a=Completed"}},
+		}},
+		{"a new leader keeps its own terminal statuses", []poll{
+			{entries: []Entry{analysis("a", crashed, 1)}, want: []string{"a=Failed"}},
+			{entries: []Entry{analysis("a", suspended, 1)}, follow: true},
+			{entries: []Entry{analysis("a", running, 1)}},
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -151,11 +167,13 @@ func TestStatusPublisher(t *testing.T) {
 			stop := lead(t, leader)
 			p := NewStatusPublisher(pub, leader)
 			for i, poll := range tt.polls {
-				if poll.newTerm {
+				leading, _ := leader.Leading()
+				if leading && (poll.follow || poll.newTerm) {
 					stop()
-					for leading, _ := leader.Leading(); leading; leading, _ = leader.Leading() {
-						time.Sleep(time.Millisecond)
-					}
+					waitForFollowing(t, leader)
+					leading = false
+				}
+				if !leading && !poll.follow {
 					stop = lead(t, leader)
 				}
 				l.setFail(poll.fail)
@@ -166,6 +184,38 @@ func TestStatusPublisher(t *testing.T) {
 			}
 			stop()
 		})
+	}
+}
+
+func waitForFollowing(t *testing.T, leader *Leader) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if leading, _ := leader.Leading(); !leading {
+			return
+		}
+	}
+	t.Fatal("leader never stopped leading")
+}
+
+func TestStatusPublisherForgetsAfterHandoffWindow(t *testing.T) {
+	l := &listener{}
+	srv := httptest.NewServer(l)
+	defer srv.Close()
+	pub, err := jobstatus.NewPublisher(srv.URL, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader := &Leader{}
+	p := NewStatusPublisher(pub, leader)
+	p.handoffWindow = time.Millisecond
+	p.Observe(t.Context(), []Entry{analysis("a", ateapi.ActorState_ACTOR_STATE_RUNNING, 0)})
+	time.Sleep(5 * time.Millisecond)
+	p.Observe(t.Context(), nil)
+	stop := lead(t, leader)
+	defer stop()
+	p.Observe(t.Context(), nil)
+	if got := l.take(); len(got) != 0 {
+		t.Errorf("published %v for an analysis gone longer than the handoff window", got)
 	}
 }
 

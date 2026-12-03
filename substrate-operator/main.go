@@ -112,10 +112,10 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	ate := ateapi.NewControlClient(conn)
+	control := ateapi.NewControlClient(conn)
 	records := store.NewConfigMaps(k8s, namespace)
 	cache, leader := state.NewCache(), &state.Leader{}
-	op, err := substrateop.New(substrateop.Deps{ATE: ate, Records: records, Kube: k8s, Pin: images.Pin, Cache: cache, Leader: leader}, cfg)
+	op, err := substrateop.New(substrateop.Deps{ATE: control, Records: records, Kube: k8s, Pin: images.Pin, Cache: cache, Leader: leader}, cfg)
 	if err != nil {
 		return err
 	}
@@ -142,7 +142,7 @@ func run() error {
 	} else {
 		log.Info("--status-listener-url is empty; status publishing is disabled")
 	}
-	poller := state.NewPoller(ate, records, cache, pollInterval, observers...)
+	poller := state.NewPoller(control, records, cache, pollInterval, observers...)
 	if err := firstPoll(ctx, poller, pollInterval); err != nil {
 		return err
 	}
@@ -166,7 +166,7 @@ func run() error {
 		}
 	}()
 
-	provider, err := operatorauth.DiscoverProvider(context.Background(), issuerURL, apiAuth)
+	provider, err := operatorauth.DiscoverProvider(ctx, issuerURL, apiAuth)
 	if err != nil {
 		return err
 	}

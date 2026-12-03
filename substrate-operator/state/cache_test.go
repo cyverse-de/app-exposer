@@ -77,3 +77,38 @@ func TestCacheSyncedOnlyAfterPoll(t *testing.T) {
 		t.Error("a local write marked the cache synced")
 	}
 }
+
+func TestCacheUpdate(t *testing.T) {
+	running := ateapi.ActorState_ACTOR_STATE_RUNNING
+	tests := []struct {
+		name   string
+		before func(c *Cache)
+		want   bool
+	}{
+		{"present", func(c *Cache) { c.Put(entry("a", ateapi.ActorState_ACTOR_STATE_SUSPENDED)) }, true},
+		{"never cached", func(*Cache) {}, false},
+		{"removed", func(c *Cache) { c.Put(entry("a", running)); c.Remove("a") }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewCache()
+			tt.before(c)
+			if got := c.Update(entry("a", running)); got != tt.want {
+				t.Errorf("Update = %v, want %v", got, tt.want)
+			}
+			if _, ok := c.Get("a"); ok != tt.want {
+				t.Errorf("cached = %v, want %v", ok, tt.want)
+			}
+		})
+	}
+}
+
+func TestCacheCount(t *testing.T) {
+	c := NewCache()
+	c.Put(entry("a", ateapi.ActorState_ACTOR_STATE_RUNNING))
+	c.Put(entry("b", ateapi.ActorState_ACTOR_STATE_SUSPENDED))
+	c.Put(entry("c", ateapi.ActorState_ACTOR_STATE_RUNNING))
+	if got := c.Count(func(e Entry) bool { return e.Actor.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_RUNNING }); got != 2 {
+		t.Errorf("Count = %d, want 2", got)
+	}
+}

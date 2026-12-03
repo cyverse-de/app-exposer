@@ -3,6 +3,7 @@ package substrateop
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,8 +23,14 @@ import (
 const transfersContainerName = "transfers"
 
 // maxLogLine bounds one worker log line; Substrate wraps each actor line in
-// JSON, so this is a little more than the actor's own longest line.
+// JSON, so this is a little more than the actor's own longest line. Longer
+// lines are skipped rather than failing the request.
 const maxLogLine = 1 << 20
+
+// maxLogLines caps the lines one request returns, so a long-lived worker's
+// log can't exhaust the operator's memory; it is also the tail when none is
+// asked for.
+const maxLogLines = 10000
 
 // componentContainers maps the v1 log components to actor container names.
 // There is no proxy component: the edge proxy runs in the operator.
@@ -72,7 +79,7 @@ func (o *Operator) HandleLogs(c echo.Context) error {
 
 	lines, err := actorLogLines(stream, e.Actor.GetMetadata().GetUid(), q.container, q.tail, q.timestamps)
 	if err != nil {
-		log.Errorf("reading the worker log stream for analysis %s failed partway: %v", e.Record.AnalysisID, err)
+		log.Errorf("reading the worker log stream for analysis %s failed partway; the worker pod probably restarted or the kubelet dropped the stream: %v", e.Record.AnalysisID, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "reading logs failed; see operator logs")
 	}
 	return c.JSON(http.StatusOK, opapi.LogsResponse{
@@ -123,6 +130,9 @@ func parseLogQuery(c echo.Context) (*logQuery, error) {
 		}
 		q.tail = n
 	}
+	if q.tail == 0 || q.tail > maxLogLines {
+		q.tail = maxLogLines
+	}
 	if v := c.QueryParam(opapi.LogsSince); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n <= 0 {
@@ -148,29 +158,54 @@ func badLogParam(name, value, want string) error {
 	return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid %s value %q: must be %s", name, value, want))
 }
 
-// actorLogLines picks one actor container's lines out of a worker pod's log.
-// Lines that aren't JSON, or that come from other actors or from Substrate's
-// lifecycle events, are skipped. A tail of 0 keeps every line.
+// actorLogLines picks the last tail lines of one actor container out of a
+// worker pod's log. Lines that aren't JSON, are longer than maxLogLine, or come
+// from other actors or from Substrate's lifecycle events are skipped. A tail
+// of 0 keeps every line.
 func actorLogLines(r io.Reader, actorUID, container string, tail int, timestamps bool) ([]string, error) {
 	lines := []string{}
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64<<10), maxLogLine)
-	for scanner.Scan() {
-		var l workerLogLine
-		if json.Unmarshal(scanner.Bytes(), &l) != nil || l.Labels.ActorUID != actorUID || l.Labels.Container != container {
+	br := bufio.NewReaderSize(r, maxLogLine)
+	for {
+		raw, err := br.ReadSlice('\n')
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull):
+			if err := skipRestOfLine(br); err != nil {
+				return lines, err
+			}
 			continue
+		case err != nil && !errors.Is(err, io.EOF):
+			return lines, err
 		}
-		line := l.Message
-		if timestamps {
-			line = l.Time + " " + line
+		var l workerLogLine
+		if json.Unmarshal(raw, &l) == nil && l.Labels.ActorUID == actorUID && l.Labels.Container == container {
+			line := l.Message
+			if timestamps {
+				line = l.Time + " " + line
+			}
+			lines = append(lines, line)
+			if tail > 0 && len(lines) > 2*tail {
+				lines = append(lines[:0], lines[len(lines)-tail:]...)
+			}
 		}
-		lines = append(lines, line)
-		if tail > 0 && len(lines) > 2*tail {
-			lines = append(lines[:0], lines[len(lines)-tail:]...)
+		if err != nil {
+			break
 		}
 	}
 	if tail > 0 && len(lines) > tail {
 		lines = lines[len(lines)-tail:]
 	}
-	return lines, scanner.Err()
+	return lines, nil
+}
+
+// skipRestOfLine discards the rest of a line too long for the reader's buffer.
+func skipRestOfLine(br *bufio.Reader) error {
+	for {
+		_, err := br.ReadSlice('\n')
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
 }

@@ -2,11 +2,13 @@ package substrateop
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/substrate-operator/atefake"
+	"github.com/labstack/echo/v4"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 )
 
@@ -18,8 +20,7 @@ not json
 {"labels":{"ate.actor.uid":"u1","ate.actor.container.name":"_sandbox"},"message":"gvisor","time":"t4"}
 {"labels":{"ate.actor.uid":"u1","ate.actor.container.name":"app"},"message":"two","time":"t5"}
 {"labels":{"ate.actor.uid":"u1","ate.actor.container.name":"transfers"},"message":"uploaded","time":"t6"}
-{"labels":{"ate.actor.uid":"u1","ate.actor.container.name":"app"},"message":"three","time":"t7"}
-`
+{"labels":{"ate.actor.uid":"u1","ate.actor.container.name":"app"},"message":"three","time":"t7"}`
 	tests := []struct {
 		name       string
 		container  string
@@ -36,7 +37,11 @@ not json
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := actorLogLines(strings.NewReader(workerLog), "u1", tt.container, tt.tail, tt.timestamps)
+			// An oversize line in the middle is skipped, and the last line has no newline.
+			huge := `{"labels":{"ate.actor.uid":"u1","ate.actor.container.name":"app"},"message":"` + strings.Repeat("x", maxLogLine) + "\"}\n"
+			first, rest, _ := strings.Cut(workerLog, "\n")
+			input := first + "\n" + huge + rest
+			got, err := actorLogLines(strings.NewReader(input), "u1", tt.container, tt.tail, tt.timestamps)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,6 +82,30 @@ func TestHandleLogsErrors(t *testing.T) {
 			}
 			if code, body := request(t, op.e, http.MethodGet, path+tt.query, nil); code != tt.want {
 				t.Errorf("status %d, want %d; body %s", code, tt.want, body)
+			}
+		})
+	}
+}
+
+func TestParseLogQueryTail(t *testing.T) {
+	tests := []struct {
+		query string
+		want  int
+	}{
+		{"", maxLogLines},
+		{"?tail-lines=0", maxLogLines},
+		{"?tail-lines=50", 50},
+		{"?tail-lines=1000000", maxLogLines},
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			c := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/logs"+tt.query, nil), httptest.NewRecorder())
+			q, err := parseLogQuery(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if q.tail != tt.want {
+				t.Errorf("tail %d, want %d", q.tail, tt.want)
 			}
 		})
 	}
