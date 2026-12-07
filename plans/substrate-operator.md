@@ -48,7 +48,8 @@ give the details.
 - It must be the image's `WORKDIR`. Substrate always starts the app there,
   and the operator mounts the durable working directory at the spec's path;
   a mismatch starts the app outside it, silently, and its work isn't kept
-  across suspends. Nothing checks this at launch; integration is meant to.
+  across suspends. Nothing checks this at launch; integration is meant to
+  ([Checking agent images](#checking-agent-images)).
 - The image must leave that directory empty, since the durable dir hides
   whatever is there.
 
@@ -343,15 +344,56 @@ or it gets a 400: templates are immutable, so it would otherwise run the
 first attempt's settings. It isn't a 409 or 422, which app-exposer takes as a
 cue to try another operator, leaving the first attempt's analysis behind.
 
-Outside these repos, and not yet done:
+Not yet done:
 - **Integration** must check that an agent image's `WORKDIR` matches the
   working directory recorded for it, and that the image leaves that
   directory empty, since the durable dir hides whatever the image put there.
   The operator can't check either; a mismatch starts the app outside its
-  durable dir, silently.
+  durable dir, silently. See [Checking agent images](#checking-agent-images).
 - **The DE** has to record an app's kind and its image's digest. Until it
   does, app-exposer builds every spec as `vice` with no digest, and agents
   can only be launched through the operator API directly.
+
+### Checking agent images
+
+The image check goes in app-exposer, not a new service, and the apps service
+calls it when an agent tool is saved or edited:
+- app-exposer already reads images from Harbor: `imageinfo` returns an
+  image's `Digest` and `WorkingDir`, and app-exposer is deployed with the
+  Harbor credentials it needs. A new service would need its own copy of the
+  client, its own credentials, and a new deployment role, service account
+  and Keycloak client, for a check this small.
+- apps owns tool and container records, including `working_directory`, and
+  already calls app-exposer (`apps/src/apps/clients/vice.clj`).
+- app-exposer already validates agent specs (`ValidateKind`), so the check
+  sits next to that code.
+
+A new app-exposer endpoint takes an image reference and a working directory.
+It resolves the tag to a digest, compares the working directory with the
+image's `WORKDIR`, and returns the digest or a 400 naming the mismatch. apps
+stores the digest with the tool, which needs a de-database migration. At
+launch, app-exposer only requires the stored digest, through
+`ValidateKind`. It doesn't resolve the image again: that would add a Harbor
+call to every launch, and a moved tag would change what runs.
+substrate-operator still never reads a registry.
+
+Checking at integration means the user sees a problem while creating the
+tool, not when launching it. Keep the check in its own package, so it can
+move to a separate service if image checks grow: vulnerability scans,
+signatures or architecture rules, or callers besides apps.
+
+`imageinfo` needs fixing before an endpoint uses it:
+- It decodes into a package-level `replyData`, so concurrent calls race.
+- Its `http.Client` has no timeout.
+- It doesn't check Harbor's status code, so a missing image decodes as an
+  empty digest with no error.
+
+Open:
+- `imageinfo` only reads our Harbor. Requiring agent images to live there
+  is the simplest rule, but it's a policy decision.
+- Harbor's artifact API reports `WORKDIR` but not what's in it. Checking
+  that the directory is empty means reading the image's layers. Until
+  someone builds that, it's a documented requirement on image authors.
 
 Substrate has no init containers either; with no inputs to stage, nothing
 needs one.
