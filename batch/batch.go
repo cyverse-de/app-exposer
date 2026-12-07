@@ -9,9 +9,10 @@ import (
 	"strings"
 
 	"al.essio.dev/pkg/shellescape"
-	"github.com/argoproj/argo-workflows/v3/cmd/argo/commands/client"
-	workflowpkg "github.com/argoproj/argo-workflows/v3/pkg/apiclient/workflow"
-	v1alpha1 "github.com/argoproj/argo-workflows/v3/pkg/apis/workflow/v1alpha1"
+	"github.com/argoproj/argo-workflows/v4/cmd/argo/commands/client"
+	workflowpkg "github.com/argoproj/argo-workflows/v4/pkg/apiclient/workflow"
+	v1alpha1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	"github.com/argoproj/argo-workflows/v4/util/logging"
 	"github.com/cyverse-de/app-exposer/constants"
 	"github.com/cyverse-de/app-exposer/imageinfo"
 	"github.com/cyverse-de/app-exposer/resourcing"
@@ -1063,10 +1064,10 @@ func StopWorkflow(ctx context.Context, serviceClient workflowpkg.WorkflowService
 // NewWorkflowServiceClient creates a WorkflowServiceClient that can be used to submit
 // a workflow to the cluster with SubmitWorkflow().
 func NewWorkflowServiceClient(c context.Context) (context.Context, workflowpkg.WorkflowServiceClient, error) {
-	ctx, apiClient, err := client.NewAPIClient(c)
+	ctx, apiClient, err := client.NewAPIClient(logging.WithLogger(c, argoLogger()))
 	if err != nil {
 		return c, nil, err
 	}
-	serviceClient := apiClient.NewWorkflowServiceClient()
+	serviceClient := apiClient.NewWorkflowServiceClient(ctx)
 	return ctx, serviceClient, err
 }
