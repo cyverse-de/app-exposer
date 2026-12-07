@@ -83,11 +83,12 @@ func (o *Operator) HandleInfoV1(c echo.Context) error {
 // enforces at launch. Suspend is always false.
 func (o *Operator) features() opapi.Features {
 	return opapi.Features{
-		GPU:            o.gpuVendor != "",
-		DataStoreMount: o.useCSIDriver,
-		FileTransfers:  true,
-		ImageCache:     true,
-		AnalysisKinds:  []opapi.AnalysisKind{opapi.AnalysisKindVICE},
+		GPU:                  o.gpuVendor != "",
+		DataStoreMount:       o.useCSIDriver,
+		FileTransfers:        true,
+		ImageCache:           true,
+		SensitiveEnvironment: true,
+		AnalysisKinds:        []opapi.AnalysisKind{opapi.AnalysisKindVICE},
 	}
 }
 

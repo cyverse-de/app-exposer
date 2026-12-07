@@ -51,14 +51,15 @@ vice-operator.
 `GET /v1/info` returns `apiVersion`, `operatorKind`, `specVersions`, `baseURL`,
 `clusterName`, and `features`:
 
-| Feature          | Meaning                                                          | vice-operator   | substrate-operator
-|------------------|------------------------------------------------------------------|-----------------|-------------------
-| `suspend`        | `/suspend` and `/resume` work, and the operator can idle-suspend | false           | true
-| `gpu`            | GPU requests can be scheduled                                    | when configured | false
-| `dataStoreMount` | The Data Store can be mounted into the analysis (CSI)            | when configured | false
-| `fileTransfers`  | Inputs and outputs can be staged by transfer                     | true            | false
-| `imageCache`     | The `/image-cache` routes work                                   | true            | false
-| `analysisKinds`  | The spec kinds the operator runs; absent means `vice` only       | `vice`          | `agent`
+| Feature                | Meaning                                                          | vice-operator   | substrate-operator
+|------------------------|------------------------------------------------------------------|-----------------|-------------------
+| `suspend`              | `/suspend` and `/resume` work, and the operator can idle-suspend | false           | true
+| `gpu`                  | GPU requests can be scheduled                                    | when configured | false
+| `dataStoreMount`       | The Data Store can be mounted into the analysis (CSI)            | when configured | false
+| `fileTransfers`        | Inputs and outputs can be staged by transfer                     | true            | false
+| `imageCache`           | The `/image-cache` routes work                                   | true            | false
+| `sensitiveEnvironment` | `sensitiveEnvironment` is kept out of anything readable as plain | true            | false
+| `analysisKinds`        | The spec kinds the operator runs; absent means `vice` only       | `vice`          | `agent`
 
 The app-exposer client probes `/v1/info` lazily, the first time a `Client` is
 used.
@@ -80,6 +81,14 @@ A spec's `kind` (`vice` when empty, or `agent`) must be in the operator's
 `analysisKinds`; a legacy operator runs `vice` only. The scheduler validates a
 spec before offering it to any operator, so an agent without a digest or a
 proper working directory fails at once (see the substrate-operator plan).
+
+A spec with `sensitiveEnvironment` (spec version 2) has no fallback: the
+legacy bundle path refuses it, so the scheduler skips any operator that
+doesn't list the spec's version, vice-operator included, and any v1 operator
+without `sensitiveEnvironment`. vice-operator delivers the values through a
+per-analysis Secret and `envFrom`. substrate-operator can't: a template's
+environment is stored as written, readable by anyone who can read the
+template.
 
 `mountDataStore` in a spec is a preference. An operator without
 `dataStoreMount` stages files instead. A spec with inputs is rejected only when

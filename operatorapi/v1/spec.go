@@ -22,7 +22,12 @@ type (
 // "skip this operator", the same way it treats a capacity miss. Bump this
 // whenever AnalysisSpec changes in a way an older operator could not
 // faithfully build; purely additive optional fields do not need a bump.
-const CurrentSpecVersion = 1
+const CurrentSpecVersion = 2
+
+// SensitiveEnvMinSpecVersion is the first spec version that carries
+// SensitiveEnvironment. Older spec-aware operators would drop the field, and
+// the legacy bundle path refuses it, so such specs never fall back to either.
+const SensitiveEnvMinSpecVersion = 2
 
 // AnalysisKind says what an analysis is, which decides the operators that can
 // run it and the rules its spec must follow.
@@ -79,6 +84,11 @@ type AnalysisSpec struct {
 
 	// Environment for the analysis container (model.Step.Environment).
 	Environment map[string]string `json:"environment,omitempty"`
+
+	// SensitiveEnvironment holds environment variables that must never be
+	// written anywhere a plain one is, such as the pod spec; vice-operator
+	// delivers them through a Secret. Requires Features.SensitiveEnvironment.
+	SensitiveEnvironment map[string]string `json:"sensitiveEnvironment,omitempty"`
 
 	// Resources are raw asks; the operator applies its own default/clamp
 	// policy. GPU is nil when the analysis requests no GPU.
@@ -204,6 +214,11 @@ func (s *AnalysisSpec) Validate() error {
 	if s.Suspend != nil && s.Suspend.IdleTimeoutSeconds < 0 {
 		return fmt.Errorf("suspend.idleTimeoutSeconds must not be negative")
 	}
+	for k := range s.SensitiveEnvironment {
+		if _, ok := s.Environment[k]; ok {
+			return fmt.Errorf("environment variable %q set in both Environment and SensitiveEnvironment", k)
+		}
+	}
 	return s.ValidateKind()
 }
 
@@ -268,6 +283,13 @@ func (s *AnalysisSpec) RequestedGPUModels() []string {
 	return s.GPU.Models
 }
 
+// RequiresSpecPath reports whether the analysis must not fall back to a legacy
+// AnalysisBundle, which can't deliver SensitiveEnvironment without inlining it
+// as plain Env.
+func (s *AnalysisSpec) RequiresSpecPath() bool {
+	return len(s.SensitiveEnvironment) > 0
+}
+
 // UnsupportedKind names the spec's kind when f doesn't run it, or returns "".
 // Pass zero Features for an operator that predates /v1/info.
 func (s *AnalysisSpec) UnsupportedKind(f Features) string {
@@ -286,6 +308,9 @@ func (s *AnalysisSpec) UnsupportedFeature(f Features) string {
 	}
 	if s.GPU != nil && !f.GPU {
 		return "gpu"
+	}
+	if len(s.SensitiveEnvironment) > 0 && !f.SensitiveEnvironment {
+		return "sensitiveEnvironment"
 	}
 	// Without file transfers the only way to reach Data Store inputs is a mount,
 	// which must be both requested and supported.

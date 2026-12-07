@@ -16,3 +16,6 @@ type (
 
 // CurrentVICESpecVersion is an alias for opapi.CurrentSpecVersion.
 const CurrentVICESpecVersion = opapi.CurrentSpecVersion
+
+// SensitiveEnvMinSpecVersion is an alias for opapi.SensitiveEnvMinSpecVersion.
+const SensitiveEnvMinSpecVersion = opapi.SensitiveEnvMinSpecVersion

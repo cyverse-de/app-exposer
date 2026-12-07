@@ -40,6 +40,9 @@ give the details.
   credentials.
 - `container.uid` is ignored; the image's `USER` applies, since Substrate has
   no run-as setting.
+- No sensitive environment variables: a spec with `sensitiveEnvironment` gets
+  422. Substrate stores a template's environment as written, so anyone who
+  can read the template could read them.
 
 **Working directory**
 - Required: `container.workingDir` must be a clean absolute path (no `..`,

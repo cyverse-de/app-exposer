@@ -22,6 +22,8 @@ func TestNoFileTransfers(t *testing.T) {
 	vice.Kind = ""
 	noDigest := testSpec("no-digest-1")
 	noDigest.Container.Digest = ""
+	sensitive := testSpec("sensitive-1")
+	sensitive.SensitiveEnvironment = map[string]string{"API_KEY": "sekrit"}
 
 	steps := []struct {
 		name   string
@@ -33,6 +35,7 @@ func TestNoFileTransfers(t *testing.T) {
 		{"a launch with inputs is refused", http.MethodPost, "/analyses", withInputs, http.StatusUnprocessableEntity},
 		{"a vice analysis is refused", http.MethodPost, "/analyses", vice, http.StatusUnprocessableEntity},
 		{"an agent without a digest is refused", http.MethodPost, "/analyses", noDigest, http.StatusBadRequest},
+		{"sensitive environment variables are refused", http.MethodPost, "/analyses", sensitive, http.StatusUnprocessableEntity},
 		{"a launch without inputs", http.MethodPost, "/analyses", spec, http.StatusCreated},
 		{"download-input-files", http.MethodPost, path + opapi.RouteDownloadInputFiles, nil, http.StatusNotImplemented},
 		{"save-output-files", http.MethodPost, path + opapi.RouteSaveOutputFiles, nil, http.StatusNotImplemented},

@@ -289,7 +289,7 @@ func (s *Scheduler) launchOnFirstCapable(
 		// vendor gate below, this rejects GPU work on an operator that
 		// advertises no GPU support instead of treating it as compatible.
 		if spec != nil {
-			if missing := unsupportedBy(ctx, op, spec); missing != "" {
+			if missing := unsupportedBy(ctx, op, cap, spec); missing != "" {
 				featureMismatches++
 				log.Infof("operator %s lacks %s needed by analysis %s; skipping", op.Name(), missing, analysisID)
 				continue
@@ -405,21 +405,28 @@ func (s *Scheduler) launchOnFirstCapable(
 // can. A legacy operator, with no feature list, runs vice analyses only and
 // is otherwise assumed capable; one whose info can't be read is left to the
 // launch, which reports the failure. vice-operator still accepts legacy
-// bundles, so a missing spec version only disqualifies other operator kinds;
-// that keeps vice-operator's --disable-spec-launch rollback working. Capacity
-// has already resolved the operator's info, so the lookup is a cache hit.
-func unsupportedBy(ctx context.Context, op *Client, spec *VICESpec) string {
+// bundles, so a missing spec version only disqualifies it when the spec
+// RequiresSpecPath; that keeps vice-operator's --disable-spec-launch rollback
+// working. Capacity has already resolved the operator's info, so the lookup is
+// a cache hit.
+func unsupportedBy(ctx context.Context, op *Client, capResp *CapacityResponse, spec *VICESpec) string {
 	info, err := op.Info(ctx)
 	if err != nil {
 		return ""
 	}
-	if info == nil {
-		return spec.UnsupportedKind(opapi.Features{})
+	specAware := capResp.SupportsSpecVersion(spec.SpecVersion)
+	features := opapi.Features{}
+	if info != nil {
+		specAware = info.SupportsSpecVersion(spec.SpecVersion)
+		features = info.Features
 	}
-	if !info.SupportsSpecVersion(spec.SpecVersion) && info.OperatorKind != opapi.OperatorKindVICE {
+	if !specAware && (spec.RequiresSpecPath() || (info != nil && info.OperatorKind != opapi.OperatorKindVICE)) {
 		return fmt.Sprintf("spec version %d", spec.SpecVersion)
 	}
-	return spec.UnsupportedFeature(info.Features)
+	if info == nil {
+		return spec.UnsupportedKind(features)
+	}
+	return spec.UnsupportedFeature(features)
 }
 
 // Clients returns a copy of all operator clients so callers can iterate for

@@ -326,6 +326,16 @@ func TestSchedulerV1FeatureGating(t *testing.T) {
 	}
 	agentInfo := substrateInfo()
 	agentInfo.Features.AnalysisKinds = []opapi.AnalysisKind{opapi.AnalysisKindAgent}
+	sensitiveSpec := func() *VICESpec {
+		s := launchSpec()
+		s.SensitiveEnvironment = map[string]string{"API_KEY": "sekrit"}
+		return s
+	}
+	specLaunchDisabled := func() *opapi.Info {
+		i := viceInfo(opapi.Features{FileTransfers: true, SensitiveEnvironment: true})
+		i.SpecVersions = nil
+		return &i
+	}
 	tests := []struct {
 		name        string
 		infos       []*opapi.Info // nil entry = legacy operator
@@ -393,6 +403,18 @@ func TestSchedulerV1FeatureGating(t *testing.T) {
 			spec:       launchSpec(),
 			wantName:   "op-0",
 			wantBundle: true,
+		},
+		{
+			name:     "sensitive environment skips a v1 operator without the feature",
+			infos:    []*opapi.Info{new(viceInfo(opapi.Features{FileTransfers: true})), new(viceInfo(opapi.Features{FileTransfers: true, SensitiveEnvironment: true}))},
+			spec:     sensitiveSpec(),
+			wantName: "op-1",
+		},
+		{
+			name:    "sensitive environment never falls back to a legacy bundle",
+			infos:   []*opapi.Info{specLaunchDisabled()},
+			spec:    sensitiveSpec(),
+			wantErr: ErrNoCapableOperator,
 		},
 		{
 			name: "unsupported spec version",

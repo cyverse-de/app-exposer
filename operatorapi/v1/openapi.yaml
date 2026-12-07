@@ -450,6 +450,9 @@ components:
         dataStoreMount: { type: boolean }
         fileTransfers: { type: boolean }
         imageCache: { type: boolean }
+        sensitiveEnvironment:
+          type: boolean
+          description: Specs may carry sensitiveEnvironment; absent means false.
         analysisKinds:
           type: array
           description: The kinds of analysis the operator runs; absent or empty means vice only.
@@ -489,6 +492,13 @@ components:
         environment:
           type: object
           additionalProperties: { type: string }
+        sensitiveEnvironment:
+          type: object
+          additionalProperties: { type: string }
+          description: >-
+            Environment variables that must never be written anywhere a plain
+            one is. Needs features.sensitiveEnvironment and spec version 2 or
+            later; no key may also be in environment.
         resources: { $ref: "#/components/schemas/ResourceSpec" }
         gpu: { $ref: "#/components/schemas/GPUSpec" }
         mountDataStore: { type: boolean, description: "Preference: mount the Data Store when features.dataStoreMount, else use file transfers." }

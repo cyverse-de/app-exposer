@@ -923,6 +923,11 @@ definitions:
         - $ref: '#/definitions/v1.PodDisruptionBudget'
         description: PodDisruptionBudget is the Kubernetes PodDisruptionBudget object
           for the analysis.
+      sensitiveEnvSecret:
+        allOf:
+        - $ref: '#/definitions/v1.Secret'
+        description: SensitiveEnvSecret carries the analysis's sensitive environment
+          variables, or nil.
       service:
         allOf:
         - $ref: '#/definitions/v1.Service'
@@ -2432,6 +2437,7 @@ definitions:
       resizePolicy:
         description: |-
           Resources resize policy for the container.
+          This field cannot be set on ephemeral containers.
           +featureGate=InPlacePodVerticalScaling
           +optional
           +listType=atomic
@@ -2465,7 +2471,6 @@ definitions:
           container. Instead, the next init container starts immediately after this
           init container is started, or after any startupProbe has successfully
           completed.
-          +featureGate=SidecarContainers
           +optional
       restartPolicyRules:
         description: |-
@@ -2667,9 +2672,11 @@ definitions:
   v1.ContainerRestartRuleAction:
     enum:
     - Restart
+    - RestartAllContainers
     type: string
     x-enum-varnames:
     - ContainerRestartRuleActionRestart
+    - ContainerRestartRuleActionRestartAllContainers
   v1.ContainerRestartRuleOnExitCodes:
     properties:
       operator:
@@ -2902,7 +2909,6 @@ definitions:
           +patchStrategy=merge
           +listType=map
           +listMapKey=mountPath
-          +featureGate=RecursiveReadOnlyMounts
         items:
           $ref: '#/definitions/v1.VolumeMountStatus'
         type: array
@@ -3138,7 +3144,7 @@ definitions:
           Total number of terminating pods targeted by this deployment. Terminating pods have a non-null
           .metadata.deletionTimestamp and have not yet reached the Failed or Succeeded .status.phase.
 
-          This is an alpha field. Enable DeploymentReplicaSetTerminatingReplicas to be able to use this field.
+          This is a beta field and requires enabling DeploymentReplicaSetTerminatingReplicas feature (enabled by default).
           +optional
         type: integer
       unavailableReplicas:
@@ -3485,7 +3491,6 @@ definitions:
           Restart policy for the container to manage the restart behavior of each
           container within a pod.
           You cannot set this field on ephemeral containers.
-          +featureGate=SidecarContainers
           +optional
       restartPolicyRules:
         description: |-
@@ -6223,7 +6228,6 @@ definitions:
         - $ref: '#/definitions/v1.SleepAction'
         description: |-
           Sleep represents a duration that the container should sleep.
-          +featureGate=PodLifecycleSleepAction
           +optional
       tcpSocket:
         allOf:
@@ -7031,7 +7035,7 @@ definitions:
         - $ref: '#/definitions/v1.VolumeResourceRequirements'
         description: |-
           resources represents the minimum resources the volume should have.
-          If RecoverVolumeExpansionFailure feature is enabled users are allowed to specify resource requirements
+          Users are allowed to specify resource requirements
           that are lower than previous value but must still be higher than capacity recorded in the
           status field of the claim.
           More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#resources
@@ -7116,8 +7120,7 @@ definitions:
           PVC update with previously unknown resourceName or ClaimResourceStatus\nshould
           ignore the update for the purpose it was designed. For example - a controller
           that\nonly is responsible for resizing capacity of the volume, should ignore
-          PVC updates that change other valid\nresources associated with PVC.\n\nThis
-          is an alpha field and requires enabling RecoverVolumeExpansionFailure feature.\n+featureGate=RecoverVolumeExpansionFailure\n+mapType=granular\n+optional"
+          PVC updates that change other valid\nresources associated with PVC.\n+mapType=granular\n+optional"
         type: object
       allocatedResources:
         allOf:
@@ -7139,8 +7142,7 @@ definitions:
           unknown resourceName\nshould ignore the update for the purpose it was designed.
           For example - a controller that\nonly is responsible for resizing capacity
           of the volume, should ignore PVC updates that change other valid\nresources
-          associated with PVC.\n\nThis is an alpha field and requires enabling RecoverVolumeExpansionFailure
-          feature.\n+featureGate=RecoverVolumeExpansionFailure\n+optional"
+          associated with PVC.\n+optional"
       capacity:
         allOf:
         - $ref: '#/definitions/v1.ResourceList'
@@ -7409,6 +7411,7 @@ definitions:
         description: |-
           nodeAffinity defines constraints that limit what nodes this volume can be accessed from.
           This field influences the scheduling of pods that use this volume.
+          This field is mutable if MutablePVNodeAffinity feature gate is enabled.
           +optional
       persistentVolumeReclaimPolicy:
         allOf:
@@ -7751,6 +7754,24 @@ definitions:
 
           +required
         type: string
+      userAnnotations:
+        additionalProperties:
+          type: string
+        description: |-
+          userAnnotations allow pod authors to pass additional information to
+          the signer implementation.  Kubernetes does not restrict or validate this
+          metadata in any way.
+
+          These values are copied verbatim into the `spec.unverifiedUserAnnotations` field of
+          the PodCertificateRequest objects that Kubelet creates.
+
+          Entries are subject to the same validation as object metadata annotations,
+          with the addition that all keys must be domain-prefixed. No restrictions
+          are placed on values, except an overall size limitation on the entire field.
+
+          Signers should document the keys and values they support. Signers should
+          deny requests that contain keys they do not recognize.
+        type: object
     type: object
   v1.PodConditionType:
     enum:
@@ -7762,6 +7783,7 @@ definitions:
     - PodReadyToStartContainers
     - PodResizePending
     - PodResizeInProgress
+    - AllContainersRestarting
     type: string
     x-enum-varnames:
     - ContainersReady
@@ -7772,6 +7794,7 @@ definitions:
     - PodReadyToStartContainers
     - PodResizePending
     - PodResizeInProgress
+    - AllContainersRestarting
   v1.PodDNSConfig:
     properties:
       nameservers:
@@ -8507,8 +8530,8 @@ definitions:
           will be made available to those containers which consume them
           by name.
 
-          This is an alpha field and requires enabling the
-          DynamicResourceAllocation feature gate.
+          This is a stable field but requires that the
+          DynamicResourceAllocation feature gate is enabled.
 
           This field is immutable.
 
@@ -8669,6 +8692,20 @@ definitions:
         items:
           $ref: '#/definitions/v1.Volume'
         type: array
+      workloadRef:
+        allOf:
+        - $ref: '#/definitions/v1.WorkloadReference'
+        description: |-
+          WorkloadRef provides a reference to the Workload object that this Pod belongs to.
+          This field is used by the scheduler to identify the PodGroup and apply the
+          correct group scheduling policies. The Workload object referenced
+          by this field may not exist at the time the Pod is created.
+          This field is immutable, but a Workload object with the same name
+          may be recreated with different policies. Doing this during pod scheduling
+          may result in the placement not conforming to the expected policies.
+
+          +featureGate=GenericWorkload
+          +optional
     type: object
   v1.PodTemplateSpec:
     properties:
@@ -9521,6 +9558,72 @@ definitions:
     - SeccompProfileTypeUnconfined
     - SeccompProfileTypeRuntimeDefault
     - SeccompProfileTypeLocalhost
+  v1.Secret:
+    properties:
+      apiVersion:
+        description: |-
+          APIVersion defines the versioned schema of this representation of an object.
+          Servers should convert recognized schemas to the latest internal value, and
+          may reject unrecognized values.
+          More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+          +optional
+        type: string
+      data:
+        additionalProperties:
+          items:
+            format: int32
+            type: integer
+          type: array
+        description: |-
+          Data contains the secret data. Each key must consist of alphanumeric
+          characters, '-', '_' or '.'. The serialized form of the secret data is a
+          base64 encoded string, representing the arbitrary (possibly non-string)
+          data value here. Described in https://tools.ietf.org/html/rfc4648#section-4
+          +optional
+        type: object
+      immutable:
+        description: |-
+          Immutable, if set to true, ensures that data stored in the Secret cannot
+          be updated (only object metadata can be modified).
+          If not set to true, the field can be modified at any time.
+          Defaulted to nil.
+          +optional
+        type: boolean
+      kind:
+        description: |-
+          Kind is a string value representing the REST resource this object represents.
+          Servers may infer this from the endpoint the client submits requests to.
+          Cannot be updated.
+          In CamelCase.
+          More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+          +optional
+        type: string
+      metadata:
+        allOf:
+        - $ref: '#/definitions/v1.ObjectMeta'
+        description: |-
+          Standard object's metadata.
+          More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#metadata
+          +optional
+      stringData:
+        additionalProperties:
+          type: string
+        description: |-
+          stringData allows specifying non-binary secret data in string form.
+          It is provided as a write-only input field for convenience.
+          All keys and values are merged into the data field on write, overwriting any existing values.
+          The stringData field is never output when reading from the API.
+          +k8s:conversion-gen=false
+          +optional
+        type: object
+      type:
+        allOf:
+        - $ref: '#/definitions/v1.SecretType'
+        description: |-
+          Used to facilitate programmatic handling of secret data.
+          More info: https://kubernetes.io/docs/concepts/configuration/secret/#secret-types
+          +optional
+    type: object
   v1.SecretEnvSource:
     properties:
       name:
@@ -9612,6 +9715,26 @@ definitions:
           +optional
         type: string
     type: object
+  v1.SecretType:
+    enum:
+    - Opaque
+    - kubernetes.io/service-account-token
+    - kubernetes.io/dockercfg
+    - kubernetes.io/dockerconfigjson
+    - kubernetes.io/basic-auth
+    - kubernetes.io/ssh-auth
+    - kubernetes.io/tls
+    - bootstrap.kubernetes.io/token
+    type: string
+    x-enum-varnames:
+    - SecretTypeOpaque
+    - SecretTypeServiceAccountToken
+    - SecretTypeDockercfg
+    - SecretTypeDockerConfigJson
+    - SecretTypeBasicAuth
+    - SecretTypeSSHAuth
+    - SecretTypeTLS
+    - SecretTypeBootstrapToken
   v1.SecretVolumeSource:
     properties:
       defaultMode:
@@ -10200,7 +10323,6 @@ definitions:
           field is not set, the implementation will apply its default routing
           strategy. If set to "PreferClose", implementations should prioritize
           endpoints that are in the same zone.
-          +featureGate=ServiceTrafficDistribution
           +optional
         type: string
       type:
@@ -10644,9 +10766,10 @@ definitions:
         - $ref: '#/definitions/v1.TolerationOperator'
         description: |-
           Operator represents a key's relationship to the value.
-          Valid operators are Exists and Equal. Defaults to Equal.
+          Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
           Exists is equivalent to wildcard for value, so that a pod can
           tolerate all taints of a particular category.
+          Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
           +optional
       tolerationSeconds:
         description: |-
@@ -10667,10 +10790,14 @@ definitions:
     enum:
     - Exists
     - Equal
+    - Lt
+    - Gt
     type: string
     x-enum-varnames:
     - TolerationOpExists
     - TolerationOpEqual
+    - TolerationOpLt
+    - TolerationOpGt
   v1.TopologySpreadConstraint:
     properties:
       labelSelector:
@@ -11202,8 +11329,6 @@ definitions:
           None (or be unspecified, which defaults to None).
 
           If this field is not specified, it is treated as an equivalent of Disabled.
-
-          +featureGate=RecursiveReadOnlyMounts
           +optional
       subPath:
         description: |-
@@ -11240,7 +11365,6 @@ definitions:
           RecursiveReadOnly must be set to Disabled, Enabled, or unspecified (for non-readonly mounts).
           An IfPossible value in the original VolumeMount must be translated to Disabled or Enabled,
           depending on the mount result.
-          +featureGate=RecursiveReadOnlyMounts
           +optional
     type: object
   v1.VolumeNodeAffinity:
@@ -11323,7 +11447,8 @@ definitions:
           issues; consult the signer implementation's documentation to learn how to
           use the certificates it issues.
 
-          +featureGate=PodCertificateProjection +optional
+          +featureGate=PodCertificateProjection
+          +optional
       secret:
         allOf:
         - $ref: '#/definitions/v1.SecretProjection'
@@ -11420,6 +11545,37 @@ definitions:
           Defaults to the user specified in image metadata if unspecified.
           May also be set in PodSecurityContext. If set in both SecurityContext and
           PodSecurityContext, the value specified in SecurityContext takes precedence.
+          +optional
+        type: string
+    type: object
+  v1.WorkloadReference:
+    properties:
+      name:
+        description: |-
+          Name defines the name of the Workload object this Pod belongs to.
+          Workload must be in the same namespace as the Pod.
+          If it doesn't match any existing Workload, the Pod will remain unschedulable
+          until a Workload object is created and observed by the kube-scheduler.
+          It must be a DNS subdomain.
+
+          +required
+        type: string
+      podGroup:
+        description: |-
+          PodGroup is the name of the PodGroup within the Workload that this Pod
+          belongs to. If it doesn't match any existing PodGroup within the Workload,
+          the Pod will remain unschedulable until the Workload object is recreated
+          and observed by the kube-scheduler. It must be a DNS label.
+
+          +required
+        type: string
+      podGroupReplicaKey:
+        description: |-
+          PodGroupReplicaKey specifies the replica key of the PodGroup to which this
+          Pod belongs. It is used to distinguish pods belonging to different replicas
+          of the same pod group. The pod group policy is applied separately to each replica.
+          When set, it must be a DNS label.
+
           +optional
         type: string
     type: object

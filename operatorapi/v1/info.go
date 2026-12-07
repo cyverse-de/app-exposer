@@ -36,6 +36,9 @@ type Features struct {
 	FileTransfers bool `json:"fileTransfers"`
 	// ImageCache: the /v1/image-cache routes work.
 	ImageCache bool `json:"imageCache"`
+	// SensitiveEnvironment: AnalysisSpec.SensitiveEnvironment is delivered
+	// without being written anywhere plain environment variables are.
+	SensitiveEnvironment bool `json:"sensitiveEnvironment"`
 	// AnalysisKinds lists the kinds of analysis the operator runs; empty
 	// means vice only, as for operators that predate the field.
 	AnalysisKinds []AnalysisKind `json:"analysisKinds,omitempty"`

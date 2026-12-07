@@ -83,6 +83,14 @@ func TestVICESpecValidate(t *testing.T) {
 			wantErr: `an agent's container.workingDir must be a clean absolute path other than /, not "/home/agent/../etc"`},
 		{name: "agent image that carries a digest", mutate: asAgent(func(s *VICESpec) { s.Container.Image = "cyverse/agent@" + testDigest }),
 			wantErr: `an agent's container.image must not carry a digest; put it in container.digest, not "cyverse/agent@` + testDigest + `"`},
+		{
+			name: "key in both Environment and SensitiveEnvironment",
+			mutate: func(s *VICESpec) {
+				s.Environment = map[string]string{"FOO": "bar"}
+				s.SensitiveEnvironment = map[string]string{"FOO": "shh"}
+			},
+			wantErr: `environment variable "FOO" set in both Environment and SensitiveEnvironment`,
+		},
 	}
 
 	for _, tt := range tests {

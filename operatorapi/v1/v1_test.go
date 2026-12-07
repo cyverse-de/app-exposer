@@ -3,7 +3,8 @@ package v1
 import "testing"
 
 func TestUnsupportedFeature(t *testing.T) {
-	all := Features{Suspend: true, GPU: true, DataStoreMount: true, FileTransfers: true, ImageCache: true}
+	all := Features{Suspend: true, GPU: true, DataStoreMount: true, FileTransfers: true, ImageCache: true, SensitiveEnvironment: true}
+	sensitive := AnalysisSpec{SensitiveEnvironment: map[string]string{"API_KEY": "x"}}
 	noTransfers := all
 	noTransfers.FileTransfers = false
 	inputs := []InputSpec{{IRODSPath: "/zone/home/u/in.txt", Type: "fileinput"}}
@@ -25,6 +26,8 @@ func TestUnsupportedFeature(t *testing.T) {
 		{"agent on an operator that lists no kinds", AnalysisSpec{Kind: AnalysisKindAgent}, Features{}, "analysis kind agent"},
 		{"agent on an agent operator", AnalysisSpec{Kind: AnalysisKindAgent}, Features{AnalysisKinds: []AnalysisKind{AnalysisKindAgent}}, ""},
 		{"vice on an agent-only operator", AnalysisSpec{}, Features{AnalysisKinds: []AnalysisKind{AnalysisKindAgent}}, "analysis kind vice"},
+		{"sensitive environment supported", sensitive, all, ""},
+		{"sensitive environment unsupported", sensitive, Features{FileTransfers: true}, "sensitiveEnvironment"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
