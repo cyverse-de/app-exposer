@@ -24,7 +24,7 @@ var AnalysisStates = []AnalysisState{
 }
 
 // IsSuspendedLike reports whether the analysis is suspended or moving into or
-// out of suspension. The DE reports such analyses as Running.
+// out of suspension.
 func (s AnalysisState) IsSuspendedLike() bool {
 	return s == StateSuspending || s == StateSuspended || s == StateResuming
 }

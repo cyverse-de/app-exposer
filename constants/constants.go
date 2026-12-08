@@ -129,6 +129,7 @@ type AnalysisStatus string
 
 const (
 	Running   AnalysisStatus = "Running"
+	Suspended AnalysisStatus = "Suspended"
 	Completed AnalysisStatus = "Completed"
 	Failed    AnalysisStatus = "Failed"
 )

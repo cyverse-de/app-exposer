@@ -4,6 +4,7 @@
 package state
 
 import (
+	"github.com/cyverse-de/app-exposer/constants"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/messaging/v12"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
@@ -40,17 +41,19 @@ func AnalysisState(a *ateapi.Actor) (state opapi.AnalysisState, message string) 
 	}
 }
 
-// DEStatus maps an analysis state to the DE job status it publishes. This is
-// the one place that decides what the DE sees: suspension is invisible to it
-// today, so the suspend states read as Running. States with no DE
-// counterpart report false and publish nothing.
+// DEStatus maps an analysis state to the DE job status it publishes. An
+// analysis still being suspended is usable until the snapshot is taken, and one
+// being resumed isn't usable yet, so they read as Running and Suspended. States
+// with no DE counterpart report false and publish nothing.
 func DEStatus(s opapi.AnalysisState) (messaging.JobState, bool) {
-	switch {
-	case s == opapi.StateRunning || s.IsSuspendedLike():
+	switch s {
+	case opapi.StateRunning, opapi.StateSuspending:
 		return messaging.RunningState, true
-	case s == opapi.StateFailed:
+	case opapi.StateSuspended, opapi.StateResuming:
+		return messaging.JobState(constants.Suspended), true
+	case opapi.StateFailed:
 		return messaging.FailedState, true
-	case s == opapi.StateCompleted:
+	case opapi.StateCompleted:
 		return messaging.SucceededState, true
 	default:
 		return "", false

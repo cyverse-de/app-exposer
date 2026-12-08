@@ -12736,7 +12736,7 @@ paths:
   /vice/admin/terminate-all:
     post:
       description: |-
-        Terminates all analyses marked as running in the DE database.
+        Terminates all analyses marked as running, or suspended for VICE, in the DE database.
         Does not check for analyses in the cluster but not marked as running in the database.
         Terminates both VICE and batch analyses. Returns 207
         Multi-Status when any termination failed; the failed_vice

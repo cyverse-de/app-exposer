@@ -102,11 +102,11 @@ func TestStatusPublisher(t *testing.T) {
 			{entries: []Entry{analysis("a", running, 0)}, want: []string{"a=Running"}},
 			{entries: []Entry{analysis("a", running, 0)}},
 		}},
-		{"suspension stays Running", []poll{
+		{"suspension publishes Suspended until running again", []poll{
 			{entries: []Entry{analysis("a", running, 0)}, want: []string{"a=Running"}},
-			{entries: []Entry{analysis("a", suspended, 1)}},
+			{entries: []Entry{analysis("a", suspended, 1)}, want: []string{"a=Suspended"}},
 			{entries: []Entry{analysis("a", resuming, 1)}},
-			{entries: []Entry{analysis("a", running, 1)}},
+			{entries: []Entry{analysis("a", running, 1)}, want: []string{"a=Running"}},
 		}},
 		{"deletion publishes Succeeded", []poll{
 			{entries: []Entry{analysis("a", running, 0)}, want: []string{"a=Running"}},

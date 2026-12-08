@@ -3,6 +3,7 @@ package state
 import (
 	"testing"
 
+	"github.com/cyverse-de/app-exposer/constants"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/messaging/v12"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
@@ -46,8 +47,8 @@ func TestDEStatus(t *testing.T) {
 		{opapi.StateStarting, "", false},
 		{opapi.StateRunning, messaging.RunningState, true},
 		{opapi.StateSuspending, messaging.RunningState, true},
-		{opapi.StateSuspended, messaging.RunningState, true},
-		{opapi.StateResuming, messaging.RunningState, true},
+		{opapi.StateSuspended, messaging.JobState(constants.Suspended), true},
+		{opapi.StateResuming, messaging.JobState(constants.Suspended), true},
 		{opapi.StateStopping, "", false},
 		{opapi.StateCompleted, messaging.SucceededState, true},
 		{opapi.StateFailed, messaging.FailedState, true},

@@ -836,7 +836,7 @@
         },
         "/vice/admin/terminate-all": {
             "post": {
-                "description": "Terminates all analyses marked as running in the DE database.\nDoes not check for analyses in the cluster but not marked as running in the database.\nTerminates both VICE and batch analyses. Returns 207\nMulti-Status when any termination failed; the failed_vice\nand failed_batch fields list the external IDs that failed.",
+                "description": "Terminates all analyses marked as running, or suspended for VICE, in the DE database.\nDoes not check for analyses in the cluster but not marked as running in the database.\nTerminates both VICE and batch analyses. Returns 207\nMulti-Status when any termination failed; the failed_vice\nand failed_batch fields list the external IDs that failed.",
                 "summary": "Terminates all analyses",
                 "operationId": "terminate-all-analyses",
                 "responses": {

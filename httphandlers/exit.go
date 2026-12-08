@@ -105,7 +105,7 @@ type TerminateAllResponse struct {
 //
 //	@ID				terminate-all-analyses
 //	@Summary		Terminates all analyses
-//	@Description	Terminates all analyses marked as running in the DE database.
+//	@Description	Terminates all analyses marked as running, or suspended for VICE, in the DE database.
 //	@Description	Does not check for analyses in the cluster but not marked as running in the database.
 //	@Description	Terminates both VICE and batch analyses. Returns 207
 //	@Description	Multi-Status when any termination failed; the failed_vice
@@ -125,10 +125,14 @@ func (h *HTTPHandlers) TerminateAllAnalysesHandler(c echo.Context) error {
 
 	ctx := c.Request().Context()
 
-	// Get the list of running analyses.
-	interactiveIDs, err := h.apps.ListExternalIDs(ctx, constants.Running, constants.Interactive)
-	if err != nil {
-		return err
+	// Suspended interactive analyses still hold resources on their operator.
+	var interactiveIDs []string
+	for _, status := range []constants.AnalysisStatus{constants.Running, constants.Suspended} {
+		ids, err := h.apps.ListExternalIDs(ctx, status, constants.Interactive)
+		if err != nil {
+			return err
+		}
+		interactiveIDs = append(interactiveIDs, ids...)
 	}
 
 	// We'll always attempt to kill off the batch analyses.

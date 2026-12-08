@@ -366,18 +366,21 @@ func (r *Reconciler) ReconcileNext(ctx context.Context) error {
 	})
 }
 
-// jobStatusForState maps an operator analysis state onto the DE job status.
-// Suspension is invisible to the DE, so suspended-like states read as Running.
-// ok is false for stopping, which is transient and carries no new status.
+// jobStatusForState maps an operator analysis state onto the DE job status,
+// matching what substrate-operator publishes: suspending reads as Running and
+// resuming as Suspended. ok is false for stopping, which is transient and
+// carries no new status.
 func jobStatusForState(s opapi.AnalysisState) (status messaging.JobState, ok bool) {
-	switch {
-	case s == opapi.StatePending || s == opapi.StateStarting:
+	switch s {
+	case opapi.StatePending, opapi.StateStarting:
 		return messaging.SubmittedState, true
-	case s == opapi.StateRunning || s.IsSuspendedLike():
+	case opapi.StateRunning, opapi.StateSuspending:
 		return messaging.RunningState, true
-	case s == opapi.StateCompleted:
+	case opapi.StateSuspended, opapi.StateResuming:
+		return messaging.JobState(constants.Suspended), true
+	case opapi.StateCompleted:
 		return messaging.SucceededState, true
-	case s == opapi.StateFailed:
+	case opapi.StateFailed:
 		return messaging.FailedState, true
 	default:
 		return "", false
@@ -422,9 +425,10 @@ func (r *Reconciler) reconcileAnalysis(ctx context.Context, tx *sqlx.Tx, a opapi
 	}
 
 	// An analysis that is restarting or failing readiness reports
-	// pending/starting again; that must not walk a Running job back to
-	// Submitted.
-	if clusterStatus == messaging.SubmittedState && dbStatus == messaging.RunningState {
+	// pending/starting again; that must not walk a Running or Suspended job
+	// back to Submitted.
+	if clusterStatus == messaging.SubmittedState &&
+		(dbStatus == messaging.RunningState || dbStatus == messaging.JobState(constants.Suspended)) {
 		return nil
 	}
 

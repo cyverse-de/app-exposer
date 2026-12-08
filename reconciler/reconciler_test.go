@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var suspendedState = messaging.JobState(constants.Suspended)
+
 // TestGetLocalIP verifies that getLocalIP returns a parseable IPv4 address.
 // On machines without non-loopback interfaces it falls back to "127.0.0.1",
 // which is also a valid IPv4 address.
@@ -265,16 +267,31 @@ func TestReconcileAnalysis(t *testing.T) {
 			wantErrIs:   errors.New("insert failed"),
 		},
 		{
-			name:        "suspended analysis stays Running",
+			name:        "suspended analysis records Suspended",
 			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateSuspended},
+			priorStatus: messaging.RunningState,
+			hasPrior:    true,
+			wantInserts: 1,
+			wantStatus:  suspendedState,
+		},
+		{
+			name:        "suspending analysis stays Running",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateSuspending},
 			priorStatus: messaging.RunningState,
 			hasPrior:    true,
 			wantInserts: 0,
 		},
 		{
-			name:        "resuming analysis records Running",
+			name:        "resuming analysis stays Suspended",
 			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateResuming},
-			priorStatus: messaging.SubmittedState,
+			priorStatus: suspendedState,
+			hasPrior:    true,
+			wantInserts: 0,
+		},
+		{
+			name:        "resumed analysis records Running",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateRunning},
+			priorStatus: suspendedState,
 			hasPrior:    true,
 			wantInserts: 1,
 			wantStatus:  messaging.RunningState,
@@ -283,6 +300,13 @@ func TestReconcileAnalysis(t *testing.T) {
 			name:        "starting does not walk Running back to Submitted",
 			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StateStarting},
 			priorStatus: messaging.RunningState,
+			hasPrior:    true,
+			wantInserts: 0,
+		},
+		{
+			name:        "pending does not walk Suspended back to Submitted",
+			analysis:    opapi.Analysis{AnalysisID: "an-1", ExternalID: "ext-1", State: opapi.StatePending},
+			priorStatus: suspendedState,
 			hasPrior:    true,
 			wantInserts: 0,
 		},
