@@ -159,6 +159,10 @@ func NewExposerApp(init *ExposerAppInit, apps *apps.Apps, c *koanf.Koanf) *Expos
 	}
 
 	app.router.HTTPErrorHandler = func(err error, c echo.Context) {
+		// otelecho reports errors through c.Error, so this runs a second time for the same error.
+		if c.Response().Committed {
+			return
+		}
 		code := http.StatusInternalServerError
 		var body any
 
