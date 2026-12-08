@@ -22,11 +22,15 @@ type ExpirationDB interface {
 	// been warned yet.
 	ListAnalysesExpiringWithin(ctx context.Context, kind WarningKind, from, to time.Duration) ([]Analysis, error)
 
+	// ListSuspendedPastRetention returns the suspended analyses that have been
+	// kept for at least retention.
+	ListSuspendedPastRetention(ctx context.Context, retention time.Duration) ([]Analysis, error)
+
 	// ListAnalysesDueForPeriodicReminder returns running analyses whose last
 	// periodic reminder is older than their configured reminder period.
 	ListAnalysesDueForPeriodicReminder(ctx context.Context) ([]Analysis, error)
 
-	// ListAnalysesMissingRuntime returns the running VICE analyses that have no
+	// ListAnalysesMissingRuntime returns the running or suspended VICE analyses that have no
 	// subdomain or no planned end date.
 	ListAnalysesMissingRuntime(ctx context.Context) ([]Analysis, error)
 

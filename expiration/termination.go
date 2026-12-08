@@ -35,27 +35,8 @@ func (w *Worker) terminateExpired(ctx context.Context) []*db.Analysis {
 	for i := range analyses {
 		analysis := &analyses[i]
 
-		if analysis.ExternalID == "" {
-			log.Warnf(
-				"analysis %s is past its planned end date but has no external ID; "+
-					"skipping it. This usually means its job_steps row hasn't been written yet",
-				analysis.ID,
-			)
-			continue
-		}
-
-		// Ask the operators directly rather than trusting the operator id
-		// recorded in the database: the question here is whether the analysis
-		// still exists in a cluster, and acting on a stale answer either kills
-		// nothing or marks a live analysis Completed.
-		client, err := w.scheduler.FindAnalysis(ctx, analysis.ID)
-		if err != nil {
-			w.handleIndeterminate(ctx, analysis, err)
-			continue
-		}
-
+		client := w.findLiveAnalysis(ctx, analysis)
 		if client == nil {
-			w.markCompleted(ctx, analysis)
 			continue
 		}
 
@@ -63,11 +44,70 @@ func (w *Worker) terminateExpired(ctx context.Context) []*db.Analysis {
 			continue
 		}
 
-		w.terminate(ctx, analysis, client)
+		w.terminate(ctx, analysis, client, "it is past its planned end date")
 		terminated = append(terminated, analysis)
 	}
 
 	return terminated
+}
+
+// terminateSuspended ends the suspended analyses kept past suspend retention.
+// Only those suspended at their time limit are owed a termination notice, which
+// is about the time limit; one whose limit was paused is reported Completed
+// through the usual status notification.
+func (w *Worker) terminateSuspended(ctx context.Context) []*db.Analysis {
+	analyses, err := w.db.ListSuspendedPastRetention(ctx, w.suspendRetention)
+	if err != nil {
+		log.Errorf("listing analyses suspended for longer than %s: %v", w.suspendRetention, err)
+		return nil
+	}
+
+	terminated := make([]*db.Analysis, 0, len(analyses))
+
+	for i := range analyses {
+		analysis := &analyses[i]
+
+		client := w.findLiveAnalysis(ctx, analysis)
+		if client == nil {
+			continue
+		}
+
+		w.terminate(ctx, analysis, client, "it has been suspended for longer than "+w.suspendRetention.String())
+		if !analysis.TimeLimitPaused {
+			terminated = append(terminated, analysis)
+		}
+	}
+
+	return terminated
+}
+
+// findLiveAnalysis returns the operator still running an analysis due to end,
+// or nil when there is nothing to terminate: the analysis can't be identified,
+// can't be located this sweep, or is already gone and has been reconciled.
+func (w *Worker) findLiveAnalysis(ctx context.Context, analysis *db.Analysis) *operatorclient.Client {
+	if analysis.ExternalID == "" {
+		log.Warnf(
+			"analysis %s is due to end but has no external ID; "+
+				"skipping it. This usually means its job_steps row hasn't been written yet",
+			analysis.ID,
+		)
+		return nil
+	}
+
+	// Ask the operators directly rather than trusting the operator id
+	// recorded in the database: the question here is whether the analysis
+	// still exists in a cluster, and acting on a stale answer either kills
+	// nothing or marks a live analysis Completed.
+	client, err := w.scheduler.FindAnalysis(ctx, analysis.ID)
+	if err != nil {
+		w.handleIndeterminate(ctx, analysis, err)
+		return nil
+	}
+
+	if client == nil {
+		w.markCompleted(ctx, analysis)
+	}
+	return client
 }
 
 // handleIndeterminate decides what to do with an expired analysis whose
@@ -158,10 +198,10 @@ func (w *Worker) markCompleted(ctx context.Context, analysis *db.Analysis) {
 // operator drops a save-and-exit for an analysis whose upload is already
 // running. The notification, by contrast, goes out exactly once — it is
 // claim-guarded.
-func (w *Worker) terminate(ctx context.Context, analysis *db.Analysis, client *operatorclient.Client) {
+func (w *Worker) terminate(ctx context.Context, analysis *db.Analysis, client *operatorclient.Client, reason string) {
 	log.Infof(
-		"terminating analysis %s (external %s) on operator %s: it is past its planned end date",
-		analysis.ID, analysis.ExternalID, client.Name(),
+		"terminating analysis %s (external %s) on operator %s: %s",
+		analysis.ID, analysis.ExternalID, client.Name(), reason,
 	)
 
 	if err := client.SaveAndExit(ctx, analysis.ID); err != nil {
@@ -190,7 +230,8 @@ const (
 
 // decideExpiry chooses how to handle an expired analysis on a suspend-capable
 // operator. Within retention after its planned end date it is kept suspended;
-// after that it is terminated whatever its state. Retention runs from the
+// after that it is terminated whatever its state. Once the DE records it as
+// Suspended, terminateSuspended applies the same retention. Retention runs from the
 // planned end date, not from the latest suspend, so resuming and re-suspending
 // an expired analysis can't extend it. States with nothing worth preserving
 // (never started, already ending) are terminated straight away.

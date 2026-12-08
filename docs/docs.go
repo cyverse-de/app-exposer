@@ -2624,6 +2624,12 @@ const docTemplate = `{
         "incluster.TimeLimit": {
             "type": "object",
             "properties": {
+                "paused": {
+                    "type": "boolean"
+                },
+                "remaining_seconds": {
+                    "type": "integer"
+                },
                 "time_limit": {
                     "type": "string"
                 }

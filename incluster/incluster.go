@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -119,22 +120,26 @@ func MillicoresFromRequirements(req *apiv1.ResourceRequirements) (*apd.Decimal, 
 // ($4), so extending an analysis that was suspended at its limit long ago
 // leaves it with time to run rather than a limit still in the past. A NULL
 // limit stays NULL (GREATEST would otherwise skip it and invent one), and the
-// old limit is returned too. $4 is cast with ::timestamp for the reason given
-// in db/timestamps.go.
+// old limit is returned too. While a suspension pauses the limit, the extension
+// goes to the time left instead, and the planned end date is moved when the
+// analysis resumes. $4 is cast with ::timestamp for the reason given in
+// db/timestamps.go.
 const updateTimeLimitSQL = `
 	UPDATE ONLY jobs
 	   SET planned_end_date = CASE
 	           WHEN old_value.planned_end_date IS NULL THEN NULL
+	           WHEN old_value.time_limit_remaining IS NOT NULL THEN old_value.planned_end_date
 	           ELSE GREATEST(old_value.planned_end_date, $4::timestamp) + interval '1 second' * $3
-	       END
-	  FROM (SELECT planned_end_date FROM jobs WHERE id = $2) AS old_value
+	       END,
+	       time_limit_remaining = old_value.time_limit_remaining + interval '1 second' * $3
+	  FROM (SELECT planned_end_date, time_limit_remaining FROM jobs WHERE id = $2) AS old_value
 	 WHERE jobs.id = $2
 	   AND jobs.user_id = $1
- RETURNING jobs.planned_end_date, old_value.planned_end_date
+ RETURNING jobs.planned_end_date, old_value.planned_end_date, EXTRACT(EPOCH FROM jobs.time_limit_remaining)
 `
 
 const getTimeLimitSQL = `
-	SELECT planned_end_date
+	SELECT planned_end_date, EXTRACT(EPOCH FROM time_limit_remaining)
 	  FROM jobs
 	 WHERE jobs.id = $2
 	   AND jobs.user_id = $1
@@ -147,9 +152,23 @@ const getUserIDSQL = `
 `
 
 // TimeLimit holds the epoch timestamp (as a string) for when a VICE analysis
-// will reach its planned end date.
+// will reach its planned end date. While a suspension pauses the time limit,
+// Paused is set and RemainingSeconds holds the time left; the planned end date
+// moves out by the time spent suspended when the analysis resumes.
 type TimeLimit struct {
-	TimeLimit string `json:"time_limit"`
+	TimeLimit        string `json:"time_limit"`
+	Paused           bool   `json:"paused"`
+	RemainingSeconds *int64 `json:"remaining_seconds,omitempty"`
+}
+
+// setRemaining records the paused time left, when there is any.
+func (t *TimeLimit) setRemaining(remaining sql.NullFloat64) {
+	if !remaining.Valid {
+		return
+	}
+	seconds := int64(math.Round(remaining.Float64))
+	t.Paused = true
+	t.RemainingSeconds = &seconds
 }
 
 // plannedEndEpoch converts a planned end date read from the naive jobs column
@@ -172,8 +191,11 @@ func plannedEndEpoch(plannedEnd sql.NullTime) (int64, bool) {
 func (i *Incluster) GetTimeLimit(ctx context.Context, userID string, id constants.AnalysisID) (*TimeLimit, error) {
 	var err error
 
-	var plannedEnd sql.NullTime
-	if err = i.db.QueryRowContext(ctx, getTimeLimitSQL, userID, id).Scan(&plannedEnd); err != nil {
+	var (
+		plannedEnd sql.NullTime
+		remaining  sql.NullFloat64
+	)
+	if err = i.db.QueryRowContext(ctx, getTimeLimitSQL, userID, id).Scan(&plannedEnd, &remaining); err != nil {
 		return nil, errors.Wrapf(err, "error retrieving time limit for user %s on analysis %s", userID, id)
 	}
 
@@ -183,6 +205,7 @@ func (i *Incluster) GetTimeLimit(ctx context.Context, userID string, id constant
 	} else {
 		retval.TimeLimit = "null"
 	}
+	retval.setRemaining(remaining)
 
 	return retval, nil
 }
@@ -204,9 +227,12 @@ func (i *Incluster) UpdateTimeLimit(ctx context.Context, user string, id constan
 		return nil, false, errors.Wrapf(err, "error looking user ID for %s", user)
 	}
 
-	var plannedEnd, oldPlannedEnd sql.NullTime
+	var (
+		plannedEnd, oldPlannedEnd sql.NullTime
+		remaining                 sql.NullFloat64
+	)
 	now := time.Now()
-	if err = i.db.QueryRowContext(ctx, updateTimeLimitSQL, userID, id, i.TimeLimitExtensionSeconds, now).Scan(&plannedEnd, &oldPlannedEnd); err != nil {
+	if err = i.db.QueryRowContext(ctx, updateTimeLimitSQL, userID, id, i.TimeLimitExtensionSeconds, now).Scan(&plannedEnd, &oldPlannedEnd, &remaining); err != nil {
 		return nil, false, errors.Wrapf(err, "error extending time limit for user %s on analysis %s", userID, id)
 	}
 
@@ -216,8 +242,10 @@ func (i *Incluster) UpdateTimeLimit(ctx context.Context, user string, id constan
 		return nil, false, fmt.Errorf("analysis %s has no time limit to extend; its planned end date is set at launch and may not have been recorded yet", id)
 	}
 	retval.TimeLimit = fmt.Sprintf("%d", epoch)
+	retval.setRemaining(remaining)
 
-	wasExpired := oldPlannedEnd.Valid && db.InLocalZone(&oldPlannedEnd.Time).Before(now)
+	// A paused limit had time left, whatever its stale planned end date says.
+	wasExpired := !retval.Paused && oldPlannedEnd.Valid && db.InLocalZone(&oldPlannedEnd.Time).Before(now)
 	return retval, wasExpired, nil
 }
 

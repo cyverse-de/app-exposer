@@ -32,6 +32,7 @@ type fakeExpirationDB struct {
 	expired        []db.Analysis
 	periodic       []db.Analysis
 	missingRuntime []db.Analysis
+	suspended      []db.Analysis
 
 	byExtID   map[constants.ExternalID]*db.Analysis
 	statuses  map[constants.AnalysisID]*db.NotifStatuses
@@ -83,6 +84,11 @@ func flagKey(kind db.WarningKind, id constants.AnalysisID) string {
 func (f *fakeExpirationDB) ListExpiredAnalyses(context.Context) ([]db.Analysis, error) {
 	f.calls = append(f.calls, "expired")
 	return f.expired, f.expiredErr
+}
+
+func (f *fakeExpirationDB) ListSuspendedPastRetention(context.Context, time.Duration) ([]db.Analysis, error) {
+	f.calls = append(f.calls, "suspended")
+	return f.suspended, nil
 }
 
 func (f *fakeExpirationDB) ListAnalysesExpiringWithin(_ context.Context, kind db.WarningKind, from, to time.Duration) ([]db.Analysis, error) {
@@ -496,7 +502,7 @@ func TestSweepTerminatesBeforeNotifying(t *testing.T) {
 	w.sweep(context.Background())
 
 	assert.Equal(t,
-		[]string{"expired", "expiring:hour", "expiring:day", "periodic"},
+		[]string{"expired", "suspended", "expiring:hour", "expiring:day", "periodic"},
 		database.calls,
 	)
 }

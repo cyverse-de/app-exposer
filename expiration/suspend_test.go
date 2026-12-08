@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cyverse-de/app-exposer/db"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorclient"
 	"github.com/stretchr/testify/assert"
@@ -106,6 +107,65 @@ func TestSuspendInstead(t *testing.T) {
 
 			assert.Equal(t, tt.want, w.suspendInstead(context.Background(), &analysis, client))
 			assert.Equal(t, tt.wantSuspend, suspended.Load())
+		})
+	}
+}
+
+func TestTerminateSuspended(t *testing.T) {
+	tests := []struct {
+		name         string
+		paused       bool
+		present      bool
+		wantExit     bool
+		wantNotified bool
+		wantComplete bool
+	}{
+		{"suspended at its limit is ended with a notice", false, true, true, true, false},
+		{"suspended with time left is ended without a notice", true, true, true, false, false},
+		{"gone from the cluster is marked Completed", false, false, false, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var exited atomic.Bool
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(opapi.Info{OperatorKind: opapi.OperatorKindSubstrate, Features: opapi.Features{Suspend: true}})
+			})
+			mux.HandleFunc("GET /v1/analyses/{id}", func(w http.ResponseWriter, r *http.Request) {
+				if !tt.present {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(opapi.Analysis{
+					AnalysisID: opapi.AnalysisID(r.PathValue("id")),
+					State:      opapi.StateSuspended,
+				})
+			})
+			mux.HandleFunc("POST /v1/analyses/{id}/save-and-exit", func(w http.ResponseWriter, _ *http.Request) {
+				exited.Store(true)
+				w.WriteHeader(http.StatusAccepted)
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+
+			scheduler := operatorclient.NewScheduler(nil)
+			require.NoError(t, scheduler.Sync([]operatorclient.OperatorAdminSummary{
+				{OperatorConfig: operatorclient.OperatorConfig{Name: "op", URL: srv.URL}},
+			}))
+
+			analysis := testAnalysis("analysis-1")
+			analysis.Status = "Suspended"
+			analysis.TimeLimitPaused = tt.paused
+			database := newFakeDB()
+			database.suspended = []db.Analysis{analysis}
+			status := &fakeStatusPublisher{}
+			w := New(database, &fakeNotifier{}, scheduler, status, Init{})
+
+			terminated := w.terminateSuspended(context.Background())
+
+			assert.Equal(t, tt.wantExit, exited.Load())
+			assert.Equal(t, tt.wantNotified, len(terminated) == 1)
+			assert.Equal(t, tt.wantComplete, len(status.succeeded) == 1)
 		})
 	}
 }

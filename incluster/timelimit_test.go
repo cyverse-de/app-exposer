@@ -81,3 +81,26 @@ func TestPlannedEndEpoch(t *testing.T) {
 			"the offset is exactly what the old current_setting('TimeZone') form dropped")
 	})
 }
+
+func TestTimeLimitSetRemaining(t *testing.T) {
+	seconds := func(n int64) *int64 { return &n }
+
+	tests := []struct {
+		name          string
+		remaining     sql.NullFloat64
+		wantPaused    bool
+		wantRemaining *int64
+	}{
+		{"a running clock isn't paused", sql.NullFloat64{}, false, nil},
+		{"a paused clock reports the time left", sql.NullFloat64{Float64: 7200, Valid: true}, true, seconds(7200)},
+		{"fractional seconds round", sql.NullFloat64{Float64: 59.6, Valid: true}, true, seconds(60)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var tl TimeLimit
+			tl.setRemaining(tt.remaining)
+			assert.Equal(t, tt.wantPaused, tl.Paused)
+			assert.Equal(t, tt.wantRemaining, tl.RemainingSeconds)
+		})
+	}
+}

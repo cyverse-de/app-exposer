@@ -236,10 +236,27 @@ func TestListAnalysesMissingRuntimeExcludesBatchAnalyses(t *testing.T) {
 	database, mock := newRegexpTestDB(t)
 
 	mock.ExpectQuery(`planned_end_date IS NULL OR COALESCE\(jobs\.subdomain, ''\) = ''[\s\S]*jt\.name = 'Interactive'`).
-		WithArgs(runningStatus).
+		WithArgs(runningStatus, suspendedStatus).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 	analyses, err := database.ListAnalysesMissingRuntime(context.Background())
+
+	require.NoError(t, err)
+	assert.Empty(t, analyses)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestListSuspendedPastRetentionMeasuresFromTheRightStart pins where retention
+// starts: the planned end date for an analysis suspended at its time limit, and
+// the suspension for one whose limit is paused.
+func TestListSuspendedPastRetentionMeasuresFromTheRightStart(t *testing.T) {
+	database, mock := newRegexpTestDB(t)
+
+	mock.ExpectQuery(`jobs\.status = \$1[\s\S]*CASE WHEN jobs\.time_limit_remaining IS NULL THEN jobs\.planned_end_date\s+ELSE jobs\.suspended_at\s+END <= \$2::timestamp`).
+		WithArgs(suspendedStatus, sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	analyses, err := database.ListSuspendedPastRetention(context.Background(), 24*time.Hour)
 
 	require.NoError(t, err)
 	assert.Empty(t, analyses)

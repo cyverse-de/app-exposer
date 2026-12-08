@@ -61,8 +61,9 @@ const (
 	// arbitrarily far out.
 	DefaultNotificationBudget = 2 * time.Minute
 
-	// DefaultSuspendRetention is how long an analysis suspended at its time
-	// limit is kept before the sweep saves its outputs and ends it.
+	// DefaultSuspendRetention is how long a suspended analysis is kept before
+	// the sweep saves its outputs and ends it: from its planned end date if it
+	// was suspended at its time limit, or from when it was suspended otherwise.
 	DefaultSuspendRetention = 7 * 24 * time.Hour
 )
 
@@ -200,6 +201,7 @@ func (w *Worker) sweep(ctx context.Context) {
 
 	w.repairRuntime(ctx)
 	terminated := w.terminateExpired(ctx)
+	terminated = append(terminated, w.terminateSuspended(ctx)...)
 
 	notifyCtx, cancel := context.WithTimeout(ctx, w.notificationBudget)
 	defer cancel()

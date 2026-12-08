@@ -35,6 +35,8 @@ type Analysis struct {
 	ExternalID     constants.ExternalID `db:"external_id"`
 	NotifyPeriodic bool                 `db:"notify_periodic"`
 	PeriodicPeriod int                  `db:"periodic_period"`
+	// TimeLimitPaused is true while a suspension holds the rest of the time limit.
+	TimeLimitPaused bool `db:"time_limit_paused"`
 }
 
 // analysisColumns is the shared projection behind every *Analysis query.
@@ -62,15 +64,20 @@ const analysisColumns = `
 	               ORDER BY js.step_number
 	                  LIMIT 1), '') AS external_id,
 	       COALESCE((jobs.submission->>'notify_periodic')::bool, TRUE) AS notify_periodic,
-	       COALESCE((jobs.submission->>'periodic_period')::int, 0) AS periodic_period
+	       COALESCE((jobs.submission->>'periodic_period')::int, 0) AS periodic_period,
+	       jobs.time_limit_remaining IS NOT NULL AS time_limit_paused
 	  FROM jobs
 	  JOIN job_types ON jobs.job_type_id = job_types.id
 	  JOIN users ON jobs.user_id = users.id
 `
 
 // runningStatus is the jobs.status value for an analysis that is still up. Only
-// running analyses are candidates for expiry warnings or termination.
-const runningStatus = "Running"
+// running analyses are candidates for expiry warnings or termination; a
+// suspended analysis's time limit is paused or has already run out.
+const runningStatus = string(constants.Running)
+
+// suspendedStatus is the jobs.status value for a suspended interactive analysis.
+const suspendedStatus = string(constants.Suspended)
 
 // localizeTimestamps relabels the analysis's naive timestamps into the zone the
 // DE wrote them in, which is what makes every duration derived from them — the
@@ -105,6 +112,17 @@ const (
 	expiredAnalysesQuery = analysisColumns + `
 		 WHERE jobs.status = $1
 		   AND jobs.planned_end_date <= $2::timestamp
+	`
+
+	// suspendedPastRetentionQuery finds suspended analyses kept as long as they
+	// may be. One suspended with time left on its limit is kept from when it
+	// was suspended; one suspended at its limit is kept from its planned end
+	// date, so resuming and re-suspending it can't extend it.
+	suspendedPastRetentionQuery = analysisColumns + `
+		 WHERE jobs.status = $1
+		   AND CASE WHEN jobs.time_limit_remaining IS NULL THEN jobs.planned_end_date
+		            ELSE jobs.suspended_at
+		       END <= $2::timestamp
 	`
 
 	periodicReminderQuery = analysisColumns + `
@@ -160,6 +178,12 @@ var expiringWithinQueries = map[WarningKind]string{
 // passed and which are therefore due for termination.
 func (d *Database) ListExpiredAnalyses(ctx context.Context) ([]Analysis, error) {
 	return d.selectAnalyses(ctx, expiredAnalysesQuery, runningStatus, time.Now())
+}
+
+// ListSuspendedPastRetention returns the suspended analyses that have been kept
+// for at least retention and are therefore due for termination.
+func (d *Database) ListSuspendedPastRetention(ctx context.Context, retention time.Duration) ([]Analysis, error) {
+	return d.selectAnalyses(ctx, suspendedPastRetentionQuery, suspendedStatus, time.Now().Add(-retention))
 }
 
 // ListAnalysesExpiringWithin returns the running analyses due the given expiry
@@ -235,8 +259,8 @@ const interactiveAnalysis = `
 	           AND jt.name = 'Interactive')
 `
 
-// ListAnalysesMissingRuntime returns the running VICE analyses that reached
-// Running without a subdomain or a planned end date.
+// ListAnalysesMissingRuntime returns the running or suspended VICE analyses
+// that got there without a subdomain or a planned end date.
 //
 // These are the analyses the launch-time write missed. Left alone, one is
 // unroutable — the DE cannot build its access URL without a subdomain — and
@@ -247,10 +271,10 @@ const interactiveAnalysis = `
 // without the filter every running HPC job would come back on every sweep.
 func (d *Database) ListAnalysesMissingRuntime(ctx context.Context) ([]Analysis, error) {
 	const query = analysisColumns + `
-		 WHERE jobs.status = $1
+		 WHERE jobs.status IN ($1, $2)
 		   AND (jobs.planned_end_date IS NULL OR COALESCE(jobs.subdomain, '') = '')
 		   AND ` + interactiveAnalysis
-	return d.selectAnalyses(ctx, query, runningStatus)
+	return d.selectAnalyses(ctx, query, runningStatus, suspendedStatus)
 }
 
 // GetAnalysisByExternalID returns the analysis owning the given external ID, or
