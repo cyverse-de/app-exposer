@@ -362,6 +362,7 @@ func main() {
 		BypassUsers:             bypassUsers,
 		MaxConcurrentLaunches:   *maxConcurrentLaunches,
 		SubscriptionsURL:        subscriptionsURL,
+		ImageInfoGetter:         infoGetter,
 	}
 
 	// app is the base app-exposer functionality.

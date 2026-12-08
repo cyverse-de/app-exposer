@@ -380,6 +380,41 @@ components:
           items:
             $ref: '#/components/schemas/HTTPRoutes'
 
+    AgentImageCheckRequest:
+      type: object
+      required: [image]
+      properties:
+        image:
+          type: string
+          description: The image by tag, in the DE's registry.
+          example: harbor.cyverse.org/vice/agent:1.0
+        working_directory:
+          type: string
+          description: >
+            The working directory recorded for the tool. When empty, the image's WORKDIR
+            is used, and it must not be /.
+          example: /home/agent
+
+    AgentImage:
+      type: object
+      properties:
+        image:
+          type: string
+        digest:
+          type: string
+          description: The digest the tag resolved to, which agent launches run.
+          example: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        working_directory:
+          type: string
+
+    ErrorResponse:
+      type: object
+      properties:
+        message:
+          type: string
+        error_code:
+          type: string
+
 paths:
   /vice/listing:
     get:
@@ -866,3 +901,41 @@ paths:
           $ref: '#/components/responses/BadRequestError'
         '500':
           $ref: '#/components/responses/InternalError'
+
+  /agent-images/check:
+    post:
+      summary: Check an agent tool's image
+      description: >
+        Called when an agent tool is saved. Resolves the image's tag to the digest
+        agent launches run, and checks that the working directory is the image's
+        WORKDIR, where the agent's durable working directory is mounted. An empty
+        working directory takes the image's WORKDIR. The image must be stored in the
+        DE's registry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentImageCheckRequest'
+      responses:
+        '200':
+          description: The image passed the check.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentImage'
+        '400':
+          description: >
+            The image failed the check. error_code is one of ERR_INVALID_IMAGE,
+            ERR_IMAGE_NOT_IN_REGISTRY, ERR_IMAGE_NOT_FOUND, ERR_INVALID_WORKING_DIRECTORY
+            or ERR_WORKING_DIRECTORY_MISMATCH.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: The registry couldn't be read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'

@@ -166,7 +166,7 @@ func (f *fakeOperator) summary(baseURL *string) operatorclient.OperatorAdminSumm
 func newHandlerWithScheduler(t *testing.T, summaries []operatorclient.OperatorAdminSummary) (*HTTPHandlers, sqlmock.Sqlmock) {
 	t.Helper()
 	testDB, mock := newTestDB(t)
-	h := New(nil, nil, nil, nil, testDB, 0)
+	h := New(nil, nil, nil, nil, testDB, nil, 0)
 	sched := operatorclient.NewScheduler(nil)
 	require.NoError(t, sched.Sync(summaries))
 	h.scheduler = sched

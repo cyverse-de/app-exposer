@@ -352,10 +352,16 @@ Not yet done:
   working directory recorded for it, and that the image leaves that
   directory empty, since the durable dir hides whatever the image put there.
   The operator can't check either; a mismatch starts the app outside its
-  durable dir, silently. See [Checking agent images](#checking-agent-images).
-- **The DE** has to record an app's kind and its image's digest. Until it
-  does, app-exposer builds every spec as `vice` with no digest, and agents
-  can only be launched through the operator API directly.
+  durable dir, silently. app-exposer's endpoint checks the first (done
+  2026-12-08); apps doesn't call it yet. See
+  [Checking agent images](#checking-agent-images).
+- **The DE** records agents as tools of a new `agent` tool type
+  (de-database `000060`), which stay `interactive` and use the Interactive
+  job type, and pins each agent tool's digest in `tools.container_image_digest`
+  when apps saves it. apps sends the tool type as `component.type` and the
+  digest as `container.image.digest` (model v10.1.0), and app-exposer builds
+  an `agent` spec from them. In progress on the `substrate` branches of
+  de-database, model, apps and app-exposer.
 
 ### Checking agent images
 
@@ -371,9 +377,16 @@ calls it when an agent tool is saved or edited:
 - app-exposer already validates agent specs (`ValidateKind`), so the check
   sits next to that code.
 
-A new app-exposer endpoint takes an image reference and a working directory.
-It resolves the tag to a digest, compares the working directory with the
-image's `WORKDIR`, and returns the digest or a 400 naming the mismatch. apps
+`POST /agent-images/check` (done 2026-12-08, package `imagecheck`) takes
+`{image, working_directory}`. It resolves the tag to a digest, compares the
+working directory with the image's `WORKDIR` (an empty one takes the
+image's, which must not be `/`), and returns
+`{image, digest, working_directory}`, or a 400 whose `error_code` says why
+the check failed: `ERR_INVALID_IMAGE` (a digest instead of a tag, or a
+malformed name), `ERR_IMAGE_NOT_IN_REGISTRY`, `ERR_IMAGE_NOT_FOUND`,
+`ERR_INVALID_WORKING_DIRECTORY` or `ERR_WORKING_DIRECTORY_MISMATCH`. A
+registry it can't read is a 502. For a multi-arch image index it returns
+the index's digest and compares the linux/amd64 image's `WORKDIR`. apps
 stores the digest with the tool, which needs a de-database migration. At
 launch, app-exposer only requires the stored digest, through
 `ValidateKind`. It doesn't resolve the image again: that would add a Harbor
@@ -385,15 +398,17 @@ tool, not when launching it. Keep the check in its own package, so it can
 move to a separate service if image checks grow: vulnerability scans,
 signatures or architecture rules, or callers besides apps.
 
-`imageinfo` needs fixing before an endpoint uses it:
-- It decodes into a package-level `replyData`, so concurrent calls race.
-- Its `http.Client` has no timeout.
-- It doesn't check Harbor's status code, so a missing image decodes as an
-  empty digest with no error.
+`imageinfo` was fixed for it: per-call response decoding (concurrent calls
+raced on a package-level struct), a request timeout, Harbor status codes
+(404 is a typed `NotFoundError`), contexts, digest references, nested
+repository names (Harbor wants them encoded twice; they were 404s), image
+indexes, and an exact host match in `IsInRepo`, which matched any host the
+registry's was a prefix of.
 
 Open:
-- `imageinfo` only reads our Harbor. Requiring agent images to live there
-  is the simplest rule, but it's a policy decision.
+- `imageinfo` only reads our Harbor, so the endpoint requires agent images
+  to live there. That's the simplest rule, but it's a policy decision;
+  other registries would need a generic OCI client and credentials.
 - Harbor's artifact API reports `WORKDIR` but not what's in it. Checking
   that the directory is empty means reading the image's layers. Until
   someone builds that, it's a documented requirement on image authors.

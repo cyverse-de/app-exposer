@@ -25,7 +25,7 @@ func TestNewLaunchSemaphoreCapacity(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := New(nil, nil, nil, nil, nil, tt.in)
+			h := New(nil, nil, nil, nil, nil, nil, tt.in)
 			assert.Equal(t, tt.wantCap, cap(h.launchSemaphore))
 		})
 	}
@@ -35,7 +35,7 @@ func TestNewLaunchSemaphoreCapacity(t *testing.T) {
 // N free slots, so the first N acquires return ok=true with a working
 // release callback. The release callback, when invoked, frees the slot.
 func TestAcquireLaunchSlotSucceeds(t *testing.T) {
-	h := New(nil, nil, nil, nil, nil, 2)
+	h := New(nil, nil, nil, nil, nil, nil, 2)
 
 	release1, ok := h.acquireLaunchSlot()
 	require.True(t, ok)
@@ -62,7 +62,7 @@ func TestAcquireLaunchSlotTimesOut(t *testing.T) {
 	launchAcquireTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { launchAcquireTimeout = orig })
 
-	h := New(nil, nil, nil, nil, nil, 1)
+	h := New(nil, nil, nil, nil, nil, nil, 1)
 	h.launchSemaphore <- struct{}{} // saturate
 
 	start := time.Now()
@@ -79,7 +79,7 @@ func TestAcquireLaunchSlotTimesOut(t *testing.T) {
 // again once the holder releases its slot — guards against a regression where
 // the release callback accidentally leaves the channel in a broken state.
 func TestAcquireLaunchSlotRecoversAfterRelease(t *testing.T) {
-	h := New(nil, nil, nil, nil, nil, 1)
+	h := New(nil, nil, nil, nil, nil, nil, 1)
 
 	release, ok := h.acquireLaunchSlot()
 	require.True(t, ok)

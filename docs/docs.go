@@ -19,6 +19,50 @@ const docTemplate = `{
     "host": "{{.Host}}",
     "basePath": "{{.BasePath}}",
     "paths": {
+        "/agent-images/check": {
+            "post": {
+                "description": "Resolves the image's tag to the digest an agent launch runs, and checks\nthat the working directory is the image's WORKDIR. An empty working\ndirectory takes the image's WORKDIR, which must not be /. The image must\nbe stored in the DE's registry. A failed check is a 400 whose error_code\nsays why.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "Checks an agent tool's image",
+                "operationId": "check-agent-image",
+                "parameters": [
+                    {
+                        "description": "The image and working directory",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/httphandlers.AgentImageCheckRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/imagecheck.AgentImage"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "The registry couldn't be read",
+                        "schema": {
+                            "$ref": "#/definitions/common.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/batch/launch": {
             "post": {
                 "description": "Launch a batch analysis",
@@ -1924,6 +1968,17 @@ const docTemplate = `{
                 }
             }
         },
+        "httphandlers.AgentImageCheckRequest": {
+            "type": "object",
+            "properties": {
+                "image": {
+                    "type": "string"
+                },
+                "working_directory": {
+                    "type": "string"
+                }
+            }
+        },
         "httphandlers.AnalysisInClusterResponse": {
             "type": "object",
             "properties": {
@@ -2295,6 +2350,20 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "uuid": {
+                    "type": "string"
+                }
+            }
+        },
+        "imagecheck.AgentImage": {
+            "type": "object",
+            "properties": {
+                "digest": {
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "working_directory": {
                     "type": "string"
                 }
             }
@@ -2789,6 +2858,10 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "auth": {
+                    "type": "string"
+                },
+                "digest": {
+                    "description": "Digest pins the image, e.g. \"sha256:…\". The DE sets it for agent tools,\nwhich run their image by digest.",
                     "type": "string"
                 },
                 "id": {

@@ -251,15 +251,25 @@ func (s *AnalysisSpec) validateAgent() error {
 	if strings.Contains(s.Container.Image, "@") {
 		return fmt.Errorf("an agent's container.image must not carry a digest; put it in container.digest, not %q", s.Container.Image)
 	}
-	if !digestPattern.MatchString(s.Container.Digest) {
+	if !IsImageDigest(s.Container.Digest) {
 		return fmt.Errorf("an agent's container.digest must be a sha256 digest, not %q", s.Container.Digest)
 	}
-	// The directory is a mount path as given, so it must already be clean.
-	dir := s.Container.WorkingDir
-	if !path.IsAbs(dir) || dir != path.Clean(dir) || dir == "/" {
-		return fmt.Errorf("an agent's container.workingDir must be a clean absolute path other than /, not %q", dir)
+	if !IsAgentWorkingDir(s.Container.WorkingDir) {
+		return fmt.Errorf("an agent's container.workingDir must be a clean absolute path other than /, not %q", s.Container.WorkingDir)
 	}
 	return nil
+}
+
+// IsImageDigest reports whether d is an image digest in the form registries
+// report, "sha256:" and 64 hex digits.
+func IsImageDigest(d string) bool {
+	return digestPattern.MatchString(d)
+}
+
+// IsAgentWorkingDir reports whether dir can be an agent's working directory.
+// It's a mount path as given, so it must already be clean.
+func IsAgentWorkingDir(dir string) bool {
+	return path.IsAbs(dir) && dir == path.Clean(dir) && dir != "/"
 }
 
 // RequestedGPUVendor returns the canonical GPU vendor the analysis requires, or

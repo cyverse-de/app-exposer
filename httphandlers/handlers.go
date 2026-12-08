@@ -13,6 +13,7 @@ import (
 	"github.com/cyverse-de/app-exposer/common"
 	"github.com/cyverse-de/app-exposer/constants"
 	"github.com/cyverse-de/app-exposer/db"
+	"github.com/cyverse-de/app-exposer/imagecheck"
 	"github.com/cyverse-de/app-exposer/incluster"
 	"github.com/cyverse-de/app-exposer/operatorclient"
 	"github.com/cyverse-de/app-exposer/reporting"
@@ -39,6 +40,7 @@ type HTTPHandlers struct {
 	batchadapter    *adapter.JEXAdapter
 	scheduler       *operatorclient.Scheduler
 	db              *db.Database
+	imageChecker    *imagecheck.Checker
 	launchSemaphore chan struct{}
 }
 
@@ -51,7 +53,7 @@ const DefaultMaxConcurrentLaunches = 50
 // New creates an HTTPHandlers with the provided dependencies injected.
 // maxConcurrentLaunches caps in-flight launchAsync goroutines; pass 0 to
 // use DefaultMaxConcurrentLaunches.
-func New(incluster *incluster.Incluster, apps *apps.Apps, clientset kubernetes.Interface, batchadapter *adapter.JEXAdapter, db *db.Database, maxConcurrentLaunches int) *HTTPHandlers {
+func New(incluster *incluster.Incluster, apps *apps.Apps, clientset kubernetes.Interface, batchadapter *adapter.JEXAdapter, db *db.Database, imageChecker *imagecheck.Checker, maxConcurrentLaunches int) *HTTPHandlers {
 	if maxConcurrentLaunches <= 0 {
 		maxConcurrentLaunches = DefaultMaxConcurrentLaunches
 	}
@@ -61,6 +63,7 @@ func New(incluster *incluster.Incluster, apps *apps.Apps, clientset kubernetes.I
 		clientset:       clientset,
 		batchadapter:    batchadapter,
 		db:              db,
+		imageChecker:    imageChecker,
 		launchSemaphore: make(chan struct{}, maxConcurrentLaunches),
 	}
 }

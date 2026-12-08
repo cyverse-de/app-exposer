@@ -10,6 +10,13 @@ definitions:
       message:
         type: string
     type: object
+  httphandlers.AgentImageCheckRequest:
+    properties:
+      image:
+        type: string
+      working_directory:
+        type: string
+    type: object
   httphandlers.AnalysisInClusterResponse:
     properties:
       found:
@@ -256,6 +263,15 @@ definitions:
   httphandlers.uuidBody:
     properties:
       uuid:
+        type: string
+    type: object
+  imagecheck.AgentImage:
+    properties:
+      digest:
+        type: string
+      image:
+        type: string
+      working_directory:
         type: string
     type: object
   incluster.ConfigMapInfo:
@@ -640,6 +656,11 @@ definitions:
   model.ContainerImage:
     properties:
       auth:
+        type: string
+      digest:
+        description: |-
+          Digest pins the image, e.g. "sha256:…". The DE sets it for agent tools,
+          which run their image by digest.
         type: string
       id:
         type: string
@@ -11589,6 +11610,40 @@ info:
   title: app-exposer
   version: "1.0"
 paths:
+  /agent-images/check:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        Resolves the image's tag to the digest an agent launch runs, and checks
+        that the working directory is the image's WORKDIR. An empty working
+        directory takes the image's WORKDIR, which must not be /. The image must
+        be stored in the DE's registry. A failed check is a 400 whose error_code
+        says why.
+      operationId: check-agent-image
+      parameters:
+      - description: The image and working directory
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/httphandlers.AgentImageCheckRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/imagecheck.AgentImage'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+        "502":
+          description: The registry couldn't be read
+          schema:
+            $ref: '#/definitions/common.ErrorResponse'
+      summary: Checks an agent tool's image
   /batch/launch:
     post:
       description: Launch a batch analysis

@@ -10,6 +10,8 @@ import (
 	"github.com/cyverse-de/app-exposer/common"
 	"github.com/cyverse-de/app-exposer/db"
 	"github.com/cyverse-de/app-exposer/httphandlers"
+	"github.com/cyverse-de/app-exposer/imagecheck"
+	"github.com/cyverse-de/app-exposer/imageinfo"
 	"github.com/cyverse-de/app-exposer/incluster"
 	"github.com/cyverse-de/app-exposer/instantlaunches"
 	"github.com/cyverse-de/app-exposer/operatorclient"
@@ -57,6 +59,7 @@ type ExposerAppInit struct {
 	ClusterConfigSecretName string
 	BypassUsers             []string
 	SubscriptionsURL        *url.URL
+	ImageInfoGetter         imageinfo.InfoGetter
 }
 
 //	@title			app-exposer
@@ -137,7 +140,7 @@ func NewExposerApp(init *ExposerAppInit, apps *apps.Apps, c *koanf.Koanf) *Expos
 		clientset:  init.ClientSet,
 		router:     echo.New(),
 		dbase:      init.dbase,
-		handlers:   httphandlers.New(incluster, apps, init.ClientSet, init.batchadapter, init.dbase, init.MaxConcurrentLaunches),
+		handlers:   httphandlers.New(incluster, apps, init.ClientSet, init.batchadapter, init.dbase, imagecheck.New(init.ImageInfoGetter), init.MaxConcurrentLaunches),
 	}
 
 	// Operator scheduler starts empty; the reconciler's initial
@@ -179,6 +182,7 @@ func NewExposerApp(init *ExposerAppInit, apps *apps.Apps, c *koanf.Koanf) *Expos
 
 	app.router.GET("/", app.Greeting).Name = "greeting"
 	app.router.GET("/docs/*", echoSwagger.WrapHandler)
+	app.router.POST("/agent-images/check", app.handlers.CheckAgentImageHandler)
 
 	batchGroup := app.router.Group("/batch")
 	batchGroup.Use(middleware.Logger())
