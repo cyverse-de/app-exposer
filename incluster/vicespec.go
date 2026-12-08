@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/cyverse-de/app-exposer/constants"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorclient"
 	"github.com/cyverse-de/app-exposer/resourcing"
 	"github.com/cyverse-de/model/v10"
@@ -75,6 +76,12 @@ func buildVICESpec(job *model.Job, analysisID constants.AnalysisID, loginIP stri
 		Inputs:             buildInputSpecs(job),
 		InputPathListPaths: ticketlessInputPaths(job),
 		FileMetadata:       buildFileMetadata(job.FileMetadata),
+	}
+
+	// The step's component type is the tool type name.
+	if constants.AnalysisKind(step.Component.Type) == constants.Agent {
+		spec.Kind = opapi.AnalysisKindAgent
+		spec.Container.Digest = container.Image.Digest
 	}
 
 	return spec, nil

@@ -8,8 +8,8 @@ github.com/cyverse-de/go-mod/viceauth v1.0.1 h1:bxTHrL4JIhMk9qeZJ638Y1H5rZjN6vBn
 github.com/cyverse-de/go-mod/viceauth v1.0.1/go.mod h1:YX+/te2Vdl/bdE6j5x3yMI4ii+hpH4ogt8F/zlPyi1I=
 github.com/cyverse-de/messaging/v12 v12.0.3 h1:uhJUchQwSRSq9ESYSPCIxnPRH8kzWhS9hAtHeMemT0o=
 github.com/cyverse-de/messaging/v12 v12.0.3/go.mod h1:hFDhkAfaIBqyOGkvVDKr6EmvhAMF63vzX4TVHyeCH9E=
-github.com/cyverse-de/model/v10 v10.0.4 h1:RuzetNmlH+uvJLRyUNIetUm7sijPbE2qMDpsNp4xTEw=
-github.com/cyverse-de/model/v10 v10.0.4/go.mod h1:EAAmZmhgVtEPK8StIlB0633dxqeemPQtEW1qKl8Me5E=
+github.com/cyverse-de/model/v10 v10.1.0 h1:v/gRlHhaFmJX1twNx15Vabzct3duJgkm8JSIj2nhpig=
+github.com/cyverse-de/model/v10 v10.1.0/go.mod h1:EAAmZmhgVtEPK8StIlB0633dxqeemPQtEW1qKl8Me5E=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=

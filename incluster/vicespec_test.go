@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/cyverse-de/app-exposer/constants"
+	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorclient"
 	"github.com/cyverse-de/model/v10"
 	"github.com/stretchr/testify/assert"
@@ -67,5 +68,32 @@ func TestEffectiveGPUCount(t *testing.T) {
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, effectiveGPUCount(tt.min, tt.max))
+	}
+}
+
+func TestBuildVICESpecKind(t *testing.T) {
+	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	tests := []struct {
+		name       string
+		toolType   string
+		wantKind   opapi.AnalysisKind
+		wantDigest string
+	}{
+		{name: "interactive tool", toolType: "interactive", wantKind: "", wantDigest: ""},
+		{name: "agent tool", toolType: "agent", wantKind: opapi.AnalysisKindAgent, wantDigest: digest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job := goldenJob(false)
+			job.Steps[0].Component.Type = tt.toolType
+			job.Steps[0].Component.Container.Image.Digest = digest
+			job.Steps[0].Component.Container.WorkingDir = "/home/agent"
+
+			spec, err := buildVICESpec(job, "analysis-1", "10.0.0.1")
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantKind, spec.Kind)
+			assert.Equal(t, tt.wantDigest, spec.Container.Digest)
+			require.NoError(t, spec.ValidateKind())
+		})
 	}
 }

@@ -146,6 +146,9 @@ const (
 
 	// Executable analyses are batch analyses.
 	Executable AnalysisKind = "executable"
+
+	// Agent analyses are interactive analyses that run on substrate-operator.
+	Agent AnalysisKind = "agent"
 )
 
 // Int32Ptr returns a pointer to the given int32 value. Useful when a K8s

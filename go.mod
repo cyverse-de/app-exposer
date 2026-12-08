@@ -25,7 +25,7 @@ require (
 	github.com/cyverse-de/go-mod/otelutils v0.0.7
 	github.com/cyverse-de/go-mod/viceauth v1.0.1
 	github.com/cyverse-de/messaging/v12 v12.0.3
-	github.com/cyverse-de/model/v10 v10.0.4
+	github.com/cyverse-de/model/v10 v10.1.0
 	github.com/cyverse-de/p/go/qms v0.3.4
 	github.com/getkin/kin-openapi v0.153.0
 	github.com/google/go-cmp v0.7.0
