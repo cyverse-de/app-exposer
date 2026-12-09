@@ -670,6 +670,29 @@ worked out by watching real sessions; none of this was measured in C0.
 **Not implemented yet:** every app is in the fallback today, and WebSocket
 traffic is counted by bytes, so control frames such as pings count too.
 
+## Resume holds
+
+app-exposer suspends an analysis at its time limit rather than ending it, so
+the user can extend the limit and carry on. Without more, the edge would
+resume it on the user's next page load, and the expiration sweep would
+suspend it again about 15 seconds later. So before suspending it, app-exposer
+holds it with `PUT /v1/analyses/{id}/resume-hold` (advertised as
+`features.resumeHold`).
+
+- The hold is the record's `substrate-operator.cyverse.org/resume-hold`
+  annotation, set to `time-limit` with a patch like `last-activity`'s, so any
+  replica can take the request and every replica sees it on its next read.
+- The edge won't resume a held analysis. A page load gets a "time limit
+  reached" page and the loading page's poll an error saying so. The edge
+  reads the record before resuming rather than trusting its cache, which can
+  lag a hold placed on another replica by a poll; if the read fails, the
+  cached hold applies.
+- `POST …/resume` clears the hold before resuming. app-exposer only calls it
+  for an analysis within its time limit, such as after an extension.
+- Idle and user suspensions aren't held, so traffic still resumes them.
+- On its first sweep with operators registered, app-exposer holds analyses
+  already suspended at their limit, which predate holds.
+
 ## Files
 
 substrate-operator moves no files (decided 2026-12-03). Starting without an

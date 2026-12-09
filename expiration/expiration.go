@@ -103,6 +103,10 @@ type Worker struct {
 	notificationBudget time.Duration
 	suspendRetention   time.Duration
 	retries            *retryTracker
+
+	// atLimitHeld is set once the analyses suspended at their time limit
+	// before resume holds existed have been held. Only the sweep touches it.
+	atLimitHeld bool
 }
 
 // New creates a Worker. The scheduler is used both to find which cluster is
@@ -200,6 +204,9 @@ func (w *Worker) sweep(ctx context.Context) {
 	}()
 
 	w.repairRuntime(ctx)
+	if !w.atLimitHeld {
+		w.atLimitHeld = w.holdSuspendedAtLimit(ctx)
+	}
 	terminated := w.terminateExpired(ctx)
 	terminated = append(terminated, w.terminateSuspended(ctx)...)
 

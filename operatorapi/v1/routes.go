@@ -16,6 +16,7 @@ const (
 	RouteSaveOutputFiles    = "/save-output-files"
 	RouteSuspend            = "/suspend"
 	RouteResume             = "/resume"
+	RouteResumeHold         = "/resume-hold"
 	RouteURLReady           = "/url-ready"
 	RoutePermissions        = "/permissions"
 	RouteSessions           = "/sessions"

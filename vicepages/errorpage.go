@@ -20,7 +20,12 @@ type errorPageData struct {
 // code. The message is dropped when it merely repeats the status text so the
 // heading and body don't say the same thing twice.
 func ErrorPageHTML(code int, message string) (string, error) {
-	title := http.StatusText(code)
+	return TitledErrorPageHTML(code, http.StatusText(code), message)
+}
+
+// TitledErrorPageHTML renders the branded error page with a heading of its
+// own, for errors whose status text would say less than a plain title.
+func TitledErrorPageHTML(code int, title, message string) (string, error) {
 	if message == title {
 		message = ""
 	}

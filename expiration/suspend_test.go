@@ -56,25 +56,39 @@ func TestSuspendInstead(t *testing.T) {
 	tests := []struct {
 		name          string
 		suspendable   bool
+		holdable      bool
 		state         opapi.AnalysisState
+		holdStatus    int
 		suspendStatus int
 		extended      bool
 		want          bool
+		wantHold      bool
 		wantSuspend   bool
 	}{
-		{"operator without suspend terminates", false, opapi.StateRunning, http.StatusAccepted, false, false, false},
-		{"running analysis is suspended", true, opapi.StateRunning, http.StatusAccepted, false, true, true},
-		{"suspended analysis within retention is left alone", true, opapi.StateSuspended, http.StatusAccepted, false, true, false},
-		{"refused suspend terminates", true, opapi.StateRunning, http.StatusConflict, false, false, true},
-		{"failed suspend retries", true, opapi.StateRunning, http.StatusBadGateway, false, true, true},
-		{"limit extended since listing is left alone", true, opapi.StateRunning, http.StatusAccepted, true, true, false},
+		{"operator without suspend terminates", false, false, opapi.StateRunning, http.StatusNoContent, http.StatusAccepted, false, false, false, false},
+		{"running analysis is held, then suspended", true, true, opapi.StateRunning, http.StatusNoContent, http.StatusAccepted, false, true, true, true},
+		{"operator without holds still suspends", true, false, opapi.StateRunning, http.StatusNoContent, http.StatusAccepted, false, true, false, true},
+		{"refused hold still suspends", true, true, opapi.StateRunning, http.StatusNotFound, http.StatusAccepted, false, true, true, true},
+		{"failed hold retries without suspending", true, true, opapi.StateRunning, http.StatusBadGateway, http.StatusAccepted, false, true, true, false},
+		{"suspended analysis within retention is left alone", true, true, opapi.StateSuspended, http.StatusNoContent, http.StatusAccepted, false, true, false, false},
+		{"refused suspend terminates", true, true, opapi.StateRunning, http.StatusNoContent, http.StatusConflict, false, false, true, true},
+		{"failed suspend retries", true, true, opapi.StateRunning, http.StatusNoContent, http.StatusBadGateway, false, true, true, true},
+		{"limit extended since listing is left alone", true, true, opapi.StateRunning, http.StatusNoContent, http.StatusAccepted, true, true, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var suspended atomic.Bool
+			var suspended, held, suspendedBeforeHold atomic.Bool
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
-				_ = json.NewEncoder(w).Encode(opapi.Info{OperatorKind: opapi.OperatorKindSubstrate, Features: opapi.Features{Suspend: tt.suspendable}})
+				_ = json.NewEncoder(w).Encode(opapi.Info{
+					OperatorKind: opapi.OperatorKindSubstrate,
+					Features:     opapi.Features{Suspend: tt.suspendable, ResumeHold: tt.holdable},
+				})
+			})
+			mux.HandleFunc("PUT /v1/analyses/{id}/resume-hold", func(w http.ResponseWriter, _ *http.Request) {
+				held.Store(true)
+				suspendedBeforeHold.Store(suspended.Load())
+				w.WriteHeader(tt.holdStatus)
 			})
 			mux.HandleFunc("GET /v1/analyses/{id}", func(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewEncoder(w).Encode(opapi.Analysis{
@@ -106,7 +120,9 @@ func TestSuspendInstead(t *testing.T) {
 			w := newTestWorker(database, &fakeNotifier{})
 
 			assert.Equal(t, tt.want, w.suspendInstead(context.Background(), &analysis, client))
+			assert.Equal(t, tt.wantHold, held.Load())
 			assert.Equal(t, tt.wantSuspend, suspended.Load())
+			assert.False(t, suspendedBeforeHold.Load(), "the hold must be placed before the suspend")
 		})
 	}
 }
@@ -166,6 +182,61 @@ func TestTerminateSuspended(t *testing.T) {
 			assert.Equal(t, tt.wantExit, exited.Load())
 			assert.Equal(t, tt.wantNotified, len(terminated) == 1)
 			assert.Equal(t, tt.wantComplete, len(status.succeeded) == 1)
+		})
+	}
+}
+
+func TestHoldSuspendedAtLimit(t *testing.T) {
+	tests := []struct {
+		name      string
+		operators bool
+		present   bool
+		holdable  bool
+		wantDone  bool
+		wantHold  bool
+	}{
+		{"held on its operator", true, true, true, true, true},
+		{"operator without holds is skipped", true, true, false, true, false},
+		{"gone from every cluster is skipped", true, false, true, true, false},
+		// app-exposer's first sweep can run before the reconciler registers operators.
+		{"no operators yet waits for the next sweep", false, true, true, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var held atomic.Bool
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(opapi.Info{
+					OperatorKind: opapi.OperatorKindSubstrate,
+					Features:     opapi.Features{Suspend: true, ResumeHold: tt.holdable},
+				})
+			})
+			mux.HandleFunc("GET /v1/analyses/{id}", func(w http.ResponseWriter, r *http.Request) {
+				if !tt.present {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(opapi.Analysis{AnalysisID: opapi.AnalysisID(r.PathValue("id")), State: opapi.StateSuspended})
+			})
+			mux.HandleFunc("PUT /v1/analyses/{id}/resume-hold", func(w http.ResponseWriter, _ *http.Request) {
+				held.Store(true)
+				w.WriteHeader(http.StatusNoContent)
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+
+			scheduler := operatorclient.NewScheduler(nil)
+			if tt.operators {
+				require.NoError(t, scheduler.Sync([]operatorclient.OperatorAdminSummary{
+					{OperatorConfig: operatorclient.OperatorConfig{Name: "op", URL: srv.URL}},
+				}))
+			}
+			database := newFakeDB()
+			database.atLimit = []db.Analysis{testAnalysis("analysis-1")}
+			w := New(database, &fakeNotifier{}, scheduler, &fakeStatusPublisher{}, Init{})
+
+			assert.Equal(t, tt.wantDone, w.holdSuspendedAtLimit(context.Background()))
+			assert.Equal(t, tt.wantHold, held.Load())
 		})
 	}
 }

@@ -278,7 +278,8 @@ func (o *Operator) HandleSuspend(c echo.Context) error {
 	return c.NoContent(http.StatusAccepted)
 }
 
-// HandleResume restores a suspended analysis in the background.
+// HandleResume restores a suspended analysis in the background, clearing any
+// resume hold first: the DE only resumes a held analysis once it may run.
 func (o *Operator) HandleResume(c echo.Context) error {
 	ctx := c.Request().Context()
 	rec, err := o.record(ctx, c)
@@ -294,8 +295,35 @@ func (o *Operator) HandleResume(c echo.Context) error {
 		s, _ := state.AnalysisState(actor)
 		return echo.NewHTTPError(http.StatusConflict, "the analysis can't be resumed from state "+string(s))
 	}
+	if rec.ResumeHold != "" {
+		if err := o.store.SetResumeHold(ctx, rec.AnalysisID, ""); err != nil {
+			log.Errorf("clearing the resume hold on analysis %s failed, so it wasn't resumed; this usually means the k8s API is unavailable: %v", rec.AnalysisID, err)
+			return echo.NewHTTPError(http.StatusInternalServerError, "clearing the analysis's resume hold failed; see operator logs")
+		}
+		log.Infof("cleared the %q resume hold on analysis %s", rec.ResumeHold, rec.AnalysisID)
+		rec.ResumeHold = ""
+	}
 	o.ResumeInBackground(rec)
 	return c.NoContent(http.StatusAccepted)
+}
+
+// HandleResumeHold keeps user traffic from resuming the analysis until the
+// API resumes it. The hold is on the analysis's record, so every replica's
+// edge honors it.
+func (o *Operator) HandleResumeHold(c echo.Context) error {
+	ctx := c.Request().Context()
+	id := opapi.AnalysisID(c.Param(opapi.AnalysisIDParam))
+	err := o.store.SetResumeHold(ctx, id, store.ResumeHoldTimeLimit)
+	var nf *store.NotFoundError
+	if errors.As(err, &nf) {
+		return echo.NewHTTPError(http.StatusNotFound, "analysis not found")
+	}
+	if err != nil {
+		log.Errorf("holding analysis %s failed; this usually means the k8s API is unavailable: %v", id, err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "holding the analysis failed; see operator logs")
+	}
+	log.Infof("analysis %s is held: user traffic won't resume it until the API does", id)
+	return c.NoContent(http.StatusNoContent)
 }
 
 // ResumeInBackground resumes the actor without holding the request open: a

@@ -24,7 +24,7 @@ func TestOpenAPIDocument(t *testing.T) {
 
 	routes := []string{RouteInfo, RouteCapacity, RouteAnalyses, RouteAnalysis, RouteImageCache, RouteImageCacheRefresh, RouteImageCacheEntry}
 	for _, sub := range []string{
-		RouteSaveAndExit, RouteDownloadInputFiles, RouteSaveOutputFiles, RouteSuspend, RouteResume,
+		RouteSaveAndExit, RouteDownloadInputFiles, RouteSaveOutputFiles, RouteSuspend, RouteResume, RouteResumeHold,
 		RouteURLReady, RoutePermissions, RouteSessions, RouteLogoutUser, RouteLogs, RouteInstances,
 	} {
 		routes = append(routes, RouteAnalysis+sub)

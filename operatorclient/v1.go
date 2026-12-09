@@ -16,6 +16,10 @@ import (
 // does not advertise Features.Suspend, including every legacy operator.
 var ErrSuspendNotSupported = errors.New("operator does not support suspending analyses")
 
+// ErrResumeHoldNotSupported is returned by HoldResume when the operator does
+// not advertise Features.ResumeHold.
+var ErrResumeHoldNotSupported = errors.New("operator does not support resume holds")
+
 // LegacyContainerComponents maps vice-operator container names onto v1 log
 // components. The legacy logs route took container names, and app-exposer's
 // own logs endpoint still does, so the client translates them for v1.
@@ -161,6 +165,25 @@ func (c *Client) Suspend(ctx context.Context, analysisID AnalysisID) error {
 // ErrSuspendNotSupported when the operator lacks the feature.
 func (c *Client) Resume(ctx context.Context, analysisID AnalysisID) error {
 	return c.suspendOrResume(ctx, analysisID, opapi.RouteResume)
+}
+
+// HoldResume keeps user traffic from resuming an analysis until the next
+// Resume, which clears the hold. Returns ErrResumeHoldNotSupported when the
+// operator lacks the feature.
+func (c *Client) HoldResume(ctx context.Context, analysisID AnalysisID) error {
+	info, err := c.Info(ctx)
+	if err != nil {
+		return err
+	}
+	if info == nil || !info.Features.ResumeHold {
+		return ErrResumeHoldNotSupported
+	}
+	u := c.v1AnalysisURL(analysisID, opapi.RouteResumeHold)
+	log.Infof("operator %s: PUT %s (analysis %s)", c.name, u, analysisID)
+	if err := c.doJSON(ctx, http.MethodPut, u, nil, nil); err != nil {
+		return fmt.Errorf("operator %s: hold analysis %s: %w", c.name, analysisID, err)
+	}
+	return nil
 }
 
 func (c *Client) suspendOrResume(ctx context.Context, analysisID AnalysisID, route string) error {

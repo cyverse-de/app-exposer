@@ -202,7 +202,7 @@ func run() error {
 	op.RegisterRoutes(api)
 
 	edgeServer, err := newEdge(ctx, &edgeCfg, edgeDeps{
-		cache: cache, activity: activity, resume: op.ResumeInBackground,
+		cache: cache, activity: activity, records: records, resume: op.ResumeInBackground,
 		baseDomain: frontend.Host, userSuffix: cfg.UserSuffix, ateCAFile: ateCfg.CAFile, apiIssuer: issuerURL,
 	})
 	if err != nil {

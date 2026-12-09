@@ -37,6 +37,7 @@ func (op *Operator) RegisterV1Routes(g *echo.Group) {
 	a.POST(opapi.RouteSaveOutputFiles, op.HandleSaveOutputFiles)
 	a.POST(opapi.RouteSuspend, op.HandleSuspendNotSupportedV1)
 	a.POST(opapi.RouteResume, op.HandleSuspendNotSupportedV1)
+	a.PUT(opapi.RouteResumeHold, op.HandleSuspendNotSupportedV1)
 	a.GET(opapi.RouteURLReady, op.HandleURLReady)
 	a.GET(opapi.RoutePermissions, op.HandleGetPermissions)
 	a.PUT(opapi.RoutePermissions, op.HandleUpdatePermissions)

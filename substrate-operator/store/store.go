@@ -27,6 +27,12 @@ const (
 	// lastActivityAnnotation holds the record's LastActivity. It lives outside
 	// the record's JSON so a replica can update it with a small patch.
 	lastActivityAnnotation = "substrate-operator.cyverse.org/last-activity"
+	// resumeHoldAnnotation holds the record's ResumeHold, for the same reason.
+	resumeHoldAnnotation = "substrate-operator.cyverse.org/resume-hold"
+
+	// ResumeHoldTimeLimit is the hold the DE places on an analysis it
+	// suspends at its time limit.
+	ResumeHoldTimeLimit = "time-limit"
 )
 
 var log = common.Log
@@ -58,6 +64,10 @@ type Record struct {
 	// LastActivity is the latest user traffic any replica has recorded for
 	// the analysis; zero if none yet.
 	LastActivity time.Time `json:"-"`
+
+	// ResumeHold, when set, names why user traffic mustn't resume the
+	// analysis; only the API's resume does, and it clears the hold.
+	ResumeHold string `json:"-"`
 }
 
 // NotFoundError reports that no record exists for an analysis.
@@ -100,15 +110,21 @@ func (s *ConfigMaps) configMap(r *Record) (*corev1.ConfigMap, error) {
 		},
 		Data: map[string]string{recordKey: string(data)},
 	}
+	if !r.LastActivity.IsZero() || r.ResumeHold != "" {
+		cm.Annotations = map[string]string{}
+	}
 	if !r.LastActivity.IsZero() {
-		cm.Annotations = map[string]string{lastActivityAnnotation: r.LastActivity.UTC().Format(time.RFC3339)}
+		cm.Annotations[lastActivityAnnotation] = r.LastActivity.UTC().Format(time.RFC3339)
+	}
+	if r.ResumeHold != "" {
+		cm.Annotations[resumeHoldAnnotation] = r.ResumeHold
 	}
 	return cm, nil
 }
 
 // Put creates or replaces the record for r.AnalysisID. Replacing it leaves
-// the last-activity annotation alone: other replicas patch it, and r may hold
-// an older value.
+// the last-activity and resume-hold annotations alone: other replicas patch
+// them, and r may hold older values.
 func (s *ConfigMaps) Put(ctx context.Context, r *Record) error {
 	cm, err := s.configMap(r)
 	if err != nil {
@@ -190,6 +206,32 @@ func (s *ConfigMaps) SetLastActivity(ctx context.Context, id opapi.AnalysisID, t
 	return nil
 }
 
+// SetResumeHold places a resume hold on an analysis, or clears it when reason
+// is empty. Like SetLastActivity it patches only its annotation, so every
+// replica sees the change on its next read. A missing record is a
+// *NotFoundError.
+func (s *ConfigMaps) SetResumeHold(ctx context.Context, id opapi.AnalysisID, reason string) error {
+	// A null in a merge patch removes the annotation.
+	var value any
+	if reason != "" {
+		value = reason
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]any{
+		resumeHoldAnnotation: value,
+	}}})
+	if err != nil {
+		return fmt.Errorf("encoding the resume hold patch for analysis %s: %w", id, err)
+	}
+	_, err = s.client.CoreV1().ConfigMaps(s.namespace).Patch(ctx, configMapName(id), types.MergePatchType, patch, metav1.PatchOptions{})
+	if apierrors.IsNotFound(err) {
+		return &NotFoundError{AnalysisID: id}
+	}
+	if err != nil {
+		return fmt.Errorf("setting the resume hold for analysis %s: %w", id, err)
+	}
+	return nil
+}
+
 func decode(cm *corev1.ConfigMap) (*Record, error) {
 	var r Record
 	if err := json.Unmarshal([]byte(cm.Data[recordKey]), &r); err != nil {
@@ -203,5 +245,6 @@ func decode(cm *corev1.ConfigMap) (*Record, error) {
 		}
 		r.LastActivity = t
 	}
+	r.ResumeHold = cm.Annotations[resumeHoldAnnotation]
 	return &r, nil
 }

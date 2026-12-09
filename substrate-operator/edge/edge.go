@@ -50,6 +50,9 @@ type Config struct {
 type Deps struct {
 	Cache    *state.Cache
 	Activity *state.Activity
+	// Records is read before resuming an analysis, so a resume hold placed on
+	// another replica is seen before this replica's cache catches up.
+	Records *store.ConfigMaps
 	// Resume starts a background resume of a suspended analysis.
 	Resume func(*store.Record)
 	Dial   DialFunc
@@ -136,6 +139,9 @@ func (h *handler) notRunning(c echo.Context, e state.Entry) error {
 		analysisState, message = state.AnalysisState(e.Actor)
 	}
 	if analysisState == opapi.StateSuspended && (polling || isNavigation(r)) {
+		if hold := h.resumeHold(r.Context(), &e.Record); hold != "" {
+			return held(c, &e.Record, hold, polling)
+		}
 		log.Infof("resuming analysis %s for a request from its user", e.Record.AnalysisID)
 		h.deps.Resume(&e.Record)
 		analysisState = opapi.StateResuming
@@ -164,6 +170,43 @@ func (h *handler) notRunning(c echo.Context, e state.Entry) error {
 	}
 	c.Response().Header().Set("Cache-Control", "no-store")
 	return c.HTML(http.StatusOK, page)
+}
+
+// resumeHold returns the analysis's current resume hold. It reads the record
+// rather than trusting the cache, which can lag a hold placed on another
+// replica by a poll. If the read fails it falls back to the cache, since the
+// DE suspends a held analysis again if it's resumed.
+func (h *handler) resumeHold(ctx context.Context, cached *store.Record) string {
+	rec, err := h.deps.Records.Get(ctx, cached.AnalysisID)
+	if err != nil {
+		var nf *store.NotFoundError
+		if !errors.As(err, &nf) {
+			log.Warnf("reading the record for analysis %s before resuming it failed, so its cached resume hold %q applies; this usually means the k8s API is unavailable: %v",
+				cached.AnalysisID, cached.ResumeHold, err)
+		}
+		return cached.ResumeHold
+	}
+	return rec.ResumeHold
+}
+
+// held answers for a suspended analysis that user traffic mustn't resume.
+func held(c echo.Context, rec *store.Record, hold string, polling bool) error {
+	message := rec.AppName + " is suspended and can't be resumed from here."
+	title := "Analysis suspended"
+	if hold == store.ResumeHoldTimeLimit {
+		message = rec.AppName + " has reached its time limit. Extend its time limit in the Discovery Environment to resume it."
+		title = "Time limit reached"
+	}
+	if polling {
+		return c.JSON(http.StatusOK, vicepages.LoadingStatusResponse{Stage: vicepages.StageError, Error: "resume hold: " + hold, Message: message})
+	}
+	page, err := vicepages.TitledErrorPageHTML(http.StatusConflict, title, message)
+	if err != nil {
+		log.Errorf("rendering the held page for analysis %s: %v", rec.AnalysisID, err)
+		return echo.NewHTTPError(http.StatusConflict, message)
+	}
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return c.HTML(http.StatusConflict, page)
 }
 
 // loadingStatus maps an analysis state onto the loading page's stages.

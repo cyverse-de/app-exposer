@@ -71,7 +71,8 @@ func waitForState(t *testing.T, ate *atefake.Control, spec opapi.AnalysisSpec, w
 
 func TestLifecycle(t *testing.T) {
 	ate := atefake.New(testWorker())
-	e := newTestOperator(t, ate).e
+	op := newTestOperator(t, ate)
+	e := op.e
 	spec := testSpec("lifecycle-1")
 	path := "/analyses/" + string(spec.AnalysisID)
 	atespace, actor := naming.Atespace(spec.UserID), naming.Actor(string(spec.ExternalID))
@@ -100,7 +101,12 @@ func TestLifecycle(t *testing.T) {
 			waitForState(t, ate, spec, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 		}},
 		{"describe suspended", http.MethodGet, path, nil, http.StatusOK, nil},
-		{"resume", http.MethodPost, path + opapi.RouteResume, nil, http.StatusAccepted, func(t *testing.T) {
+		{"hold", http.MethodPut, path + opapi.RouteResumeHold, nil, http.StatusNoContent, func(t *testing.T) {
+			assertResumeHold(t, op, spec.AnalysisID, store.ResumeHoldTimeLimit)
+		}},
+		{"hold again", http.MethodPut, path + opapi.RouteResumeHold, nil, http.StatusNoContent, nil},
+		{"resume clears the hold", http.MethodPost, path + opapi.RouteResume, nil, http.StatusAccepted, func(t *testing.T) {
+			assertResumeHold(t, op, spec.AnalysisID, "")
 			waitForState(t, ate, spec, ateapi.ActorState_ACTOR_STATE_RUNNING)
 		}},
 		{"permissions", http.MethodPut, path + opapi.RoutePermissions, opapi.Permissions{AllowedUsers: []string{"alice@example.org", "bob@example.org"}}, http.StatusOK, nil},
@@ -113,6 +119,7 @@ func TestLifecycle(t *testing.T) {
 			}
 		}},
 		{"suspend a deleted analysis", http.MethodPost, path + opapi.RouteSuspend, nil, http.StatusNotFound, nil},
+		{"hold a deleted analysis", http.MethodPut, path + opapi.RouteResumeHold, nil, http.StatusNotFound, nil},
 	}
 	for _, s := range steps {
 		t.Run(s.name, func(t *testing.T) {
@@ -125,6 +132,17 @@ func TestLifecycle(t *testing.T) {
 				s.after(t)
 			}
 		})
+	}
+}
+
+func assertResumeHold(t *testing.T, op *testOperator, id opapi.AnalysisID, want string) {
+	t.Helper()
+	rec, err := op.store.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.ResumeHold != want {
+		t.Errorf("resume hold = %q, want %q", rec.ResumeHold, want)
 	}
 }
 

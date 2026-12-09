@@ -75,6 +75,7 @@ func TestNaiveTimestampsAreNeverComparedAgainstNow(t *testing.T) {
 		{name: "expiring within the hour window", query: expiringWithinQueries[HourWarning]},
 		{name: "due for a periodic reminder", query: periodicReminderQuery},
 		{name: "suspended past retention", query: suspendedPastRetentionQuery},
+		{name: "suspended at its time limit", query: suspendedAtLimitQuery},
 		{name: "initial runtime write", query: initialRuntimeStmt},
 		{name: "last periodic warning write", query: lastPeriodicWarningStmt},
 	}

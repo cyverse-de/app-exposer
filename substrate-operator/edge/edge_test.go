@@ -27,6 +27,7 @@ import (
 type testEdge struct {
 	server   http.Handler
 	cache    *state.Cache
+	records  *store.ConfigMaps
 	activity *state.Activity
 	backend  *httptest.Server
 
@@ -37,8 +38,8 @@ type testEdge struct {
 
 func newTestEdge(t *testing.T, login *Login) *testEdge {
 	t.Helper()
-	te := &testEdge{cache: state.NewCache()}
-	te.activity = state.NewActivity(store.NewConfigMaps(fake.NewClientset(), "substrate"), time.Hour)
+	te := &testEdge{cache: state.NewCache(), records: store.NewConfigMaps(fake.NewClientset(), "substrate")}
+	te.activity = state.NewActivity(te.records, time.Hour)
 	te.backend = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		te.mu.Lock()
 		te.upstream = append(te.upstream, r)
@@ -58,7 +59,7 @@ func newTestEdge(t *testing.T, login *Login) *testEdge {
 		defer te.mu.Unlock()
 		te.resumed = append(te.resumed, string(r.AnalysisID))
 	}
-	te.server = New(Deps{Cache: te.cache, Activity: te.activity, Resume: resume, Dial: dial, Login: login}, Config{BaseDomain: "cyverse.run"})
+	te.server = New(Deps{Cache: te.cache, Activity: te.activity, Records: te.records, Resume: resume, Dial: dial, Login: login}, Config{BaseDomain: "cyverse.run"})
 	return te
 }
 
@@ -145,6 +146,57 @@ func TestEdge(t *testing.T) {
 			e, _ := te.cache.Get("id-a")
 			if active := !te.activity.Last(e).IsZero(); active != tt.wantProxied {
 				t.Errorf("activity recorded = %v, want %v", active, tt.wantProxied)
+			}
+		})
+	}
+}
+
+func TestEdgeResumeHold(t *testing.T) {
+	const hold = store.ResumeHoldTimeLimit
+	tests := []struct {
+		name        string
+		cachedHold  string
+		storedHold  string
+		stored      bool
+		req         *http.Request
+		wantCode    int
+		wantBody    string
+		wantResumed bool
+	}{
+		{"held analysis isn't resumed by navigation", hold, hold, true, navigate("a.cyverse.run", "/lab"), http.StatusConflict, "Time limit reached", false},
+		{"held analysis isn't resumed by the loading page's poll", hold, hold, true, fetch("a.cyverse.run", vicepages.LoadingStatusPath), http.StatusOK, "has reached its time limit", false},
+		// Another replica placed the hold after this one's last poll.
+		{"a hold the cache hasn't seen yet applies", "", hold, true, navigate("a.cyverse.run", "/lab"), http.StatusConflict, "Time limit reached", false},
+		// The DE resumed the analysis through another replica, clearing the hold.
+		{"a cleared hold the cache still has doesn't apply", hold, "", true, navigate("a.cyverse.run", "/lab"), http.StatusOK, "Resuming <span", true},
+		{"the cached hold applies when the record can't be found", hold, "", false, navigate("a.cyverse.run", "/lab"), http.StatusConflict, "Time limit reached", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			te := newTestEdge(t, nil)
+			te.add("a", ateapi.ActorState_ACTOR_STATE_SUSPENDED, 1)
+			e, _ := te.cache.Get("id-a")
+			e.Record.ResumeHold = tt.cachedHold
+			te.cache.Put(e)
+			if tt.stored {
+				rec := e.Record
+				rec.ResumeHold = tt.storedHold
+				if err := te.records.Put(t.Context(), &rec); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			rec := httptest.NewRecorder()
+			te.server.ServeHTTP(rec, tt.req)
+
+			if rec.Code != tt.wantCode {
+				t.Fatalf("code = %d, want %d; body %q", rec.Code, tt.wantCode, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), tt.wantBody) {
+				t.Errorf("body doesn't contain %q: %q", tt.wantBody, rec.Body.String())
+			}
+			if resumed := len(te.resumed) > 0; resumed != tt.wantResumed {
+				t.Errorf("resumed = %v, want %v", resumed, tt.wantResumed)
 			}
 		})
 	}

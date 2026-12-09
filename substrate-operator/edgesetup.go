@@ -61,6 +61,7 @@ func envOr(name, fallback string) string {
 type edgeDeps struct {
 	cache      *state.Cache
 	activity   *state.Activity
+	records    *store.ConfigMaps
 	resume     func(*store.Record)
 	baseDomain string
 	userSuffix string
@@ -82,7 +83,7 @@ func newEdge(ctx context.Context, f *edgeFlags, d edgeDeps) (*echo.Echo, error) 
 		return nil, err
 	}
 	f.cfg.BaseDomain = d.baseDomain
-	deps := edge.Deps{Cache: d.cache, Activity: d.activity, Resume: d.resume, Dial: router.Dial}
+	deps := edge.Deps{Cache: d.cache, Activity: d.activity, Records: d.records, Resume: d.resume, Dial: router.Dial}
 	if !f.auth {
 		log.Warn("edge auth disabled (--edge-auth=false); anyone can reach every analysis")
 		return edge.New(deps, f.cfg), nil

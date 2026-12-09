@@ -138,7 +138,8 @@ func New(d Deps, cfg Config) (*Operator, error) {
 // features is what /v1/info advertises and launch enforces.
 func (o *Operator) features() opapi.Features {
 	return opapi.Features{
-		Suspend: true,
+		Suspend:    true,
+		ResumeHold: true,
 		// Users move their own files, so the scheduler keeps analyses with
 		// inputs off this operator.
 		FileTransfers: false,
@@ -158,6 +159,7 @@ func (o *Operator) RegisterRoutes(g *echo.Group) {
 	a.DELETE("", o.HandleDelete)
 	a.POST(opapi.RouteSuspend, o.HandleSuspend)
 	a.POST(opapi.RouteResume, o.HandleResume)
+	a.PUT(opapi.RouteResumeHold, o.HandleResumeHold)
 	a.GET(opapi.RouteURLReady, o.HandleURLReady)
 	a.GET(opapi.RoutePermissions, o.HandleGetPermissions)
 	a.PUT(opapi.RoutePermissions, o.HandlePutPermissions)

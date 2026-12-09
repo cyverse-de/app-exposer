@@ -27,6 +27,9 @@ type LoadingStatusResponse struct {
 	Stage Stage            `json:"stage"`
 	Error string           `json:"error"`
 	Pods  []LoadingPodInfo `json:"pods"`
+	// Message replaces the page's generic failure text when the error is one
+	// the user can act on.
+	Message string `json:"message,omitempty"`
 }
 
 // LoadingPodInfo holds pod status for the loading page's details panel.

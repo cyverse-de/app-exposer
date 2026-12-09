@@ -126,6 +126,13 @@ func Run(t *testing.T, h Harness) {
 		}
 	})
 
+	t.Run("resume-hold follows features.resumeHold", func(t *testing.T) {
+		if info.Features.ResumeHold {
+			t.Skip("resume holds are implemented; they are covered by the implementation's own tests")
+		}
+		c.withT(t).do(http.MethodPut, analysisPath+opapi.RouteResumeHold, nil, http.StatusNotImplemented)
+	})
+
 	t.Run("list rejects an unknown filter", func(t *testing.T) {
 		c.withT(t).do(http.MethodGet, opapi.RouteAnalyses+"?usrname=alice", nil, http.StatusBadRequest)
 	})

@@ -125,6 +125,14 @@ const (
 		       END <= $2::timestamp
 	`
 
+	// suspendedAtLimitQuery finds analyses suspended at their time limit:
+	// suspended with no time left paused and a planned end that has passed.
+	suspendedAtLimitQuery = analysisColumns + `
+		 WHERE jobs.status = $1
+		   AND jobs.time_limit_remaining IS NULL
+		   AND jobs.planned_end_date <= $2::timestamp
+	`
+
 	periodicReminderQuery = analysisColumns + `
 		  LEFT JOIN notif_statuses ON jobs.id = notif_statuses.analysis_id
 		 WHERE jobs.status = $1
@@ -184,6 +192,12 @@ func (d *Database) ListExpiredAnalyses(ctx context.Context) ([]Analysis, error) 
 // for at least retention and are therefore due for termination.
 func (d *Database) ListSuspendedPastRetention(ctx context.Context, retention time.Duration) ([]Analysis, error) {
 	return d.selectAnalyses(ctx, suspendedPastRetentionQuery, suspendedStatus, time.Now().Add(-retention))
+}
+
+// ListSuspendedAtTimeLimit returns the suspended analyses that reached their
+// time limit, rather than being suspended with time left.
+func (d *Database) ListSuspendedAtTimeLimit(ctx context.Context) ([]Analysis, error) {
+	return d.selectAnalyses(ctx, suspendedAtLimitQuery, suspendedStatus, time.Now())
 }
 
 // ListAnalysesExpiringWithin returns the running analyses due the given expiry

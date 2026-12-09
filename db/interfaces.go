@@ -26,6 +26,10 @@ type ExpirationDB interface {
 	// kept for at least retention.
 	ListSuspendedPastRetention(ctx context.Context, retention time.Duration) ([]Analysis, error)
 
+	// ListSuspendedAtTimeLimit returns the suspended analyses that reached
+	// their time limit.
+	ListSuspendedAtTimeLimit(ctx context.Context) ([]Analysis, error)
+
 	// ListAnalysesDueForPeriodicReminder returns running analyses whose last
 	// periodic reminder is older than their configured reminder period.
 	ListAnalysesDueForPeriodicReminder(ctx context.Context) ([]Analysis, error)

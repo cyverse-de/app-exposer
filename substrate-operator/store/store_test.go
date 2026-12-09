@@ -86,3 +86,48 @@ func TestLastActivity(t *testing.T) {
 		t.Errorf("SetLastActivity on a deleted analysis: %v", err)
 	}
 }
+
+func TestResumeHold(t *testing.T) {
+	ctx := context.Background()
+	s := NewConfigMaps(fake.NewClientset(), "substrate")
+	if err := s.Put(ctx, &Record{AnalysisID: "a1"}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	if err := s.SetLastActivity(ctx, "a1", at); err != nil {
+		t.Fatalf("SetLastActivity: %v", err)
+	}
+
+	steps := []struct {
+		name string
+		do   func() error
+		want string
+	}{
+		{"held", func() error { return s.SetResumeHold(ctx, "a1", ResumeHoldTimeLimit) }, ResumeHoldTimeLimit},
+		{"held twice", func() error { return s.SetResumeHold(ctx, "a1", ResumeHoldTimeLimit) }, ResumeHoldTimeLimit},
+		// Another replica rewriting the record from an older copy keeps the hold.
+		{"record replaced", func() error { return s.Put(ctx, &Record{AnalysisID: "a1", AppName: "Jupyter"}) }, ResumeHoldTimeLimit},
+		{"cleared", func() error { return s.SetResumeHold(ctx, "a1", "") }, ""},
+		{"cleared twice", func() error { return s.SetResumeHold(ctx, "a1", "") }, ""},
+	}
+	for _, step := range steps {
+		if err := step.do(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		got, err := s.Get(ctx, "a1")
+		if err != nil {
+			t.Fatalf("%s: Get: %v", step.name, err)
+		}
+		if got.ResumeHold != step.want {
+			t.Errorf("%s: ResumeHold = %q, want %q", step.name, got.ResumeHold, step.want)
+		}
+		if !got.LastActivity.Equal(at) {
+			t.Errorf("%s: LastActivity = %v, want %v; the hold must not disturb it", step.name, got.LastActivity, at)
+		}
+	}
+
+	var nf *NotFoundError
+	if err := s.SetResumeHold(ctx, "missing", ResumeHoldTimeLimit); !errors.As(err, &nf) {
+		t.Errorf("SetResumeHold on a missing record: %v, want NotFoundError", err)
+	}
+}

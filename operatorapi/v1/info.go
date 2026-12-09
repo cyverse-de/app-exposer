@@ -27,6 +27,9 @@ type Features struct {
 	// Suspend: POST .../suspend and .../resume work, and idle suspension is
 	// honored.
 	Suspend bool `json:"suspend"`
+	// ResumeHold: PUT .../resume-hold keeps user traffic from resuming a
+	// suspended analysis until the next POST .../resume.
+	ResumeHold bool `json:"resumeHold,omitempty"`
 	// GPU: analyses may request GPUs. See Capacity for vendor and models.
 	GPU bool `json:"gpu"`
 	// DataStoreMount: the Data Store can be mounted into analyses.

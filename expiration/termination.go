@@ -284,6 +284,9 @@ func (w *Worker) suspendInstead(ctx context.Context, analysis *db.Analysis, clie
 		if w.extendedSinceListed(ctx, analysis) {
 			return true
 		}
+		if !w.holdResume(ctx, analysis, client) {
+			return true
+		}
 		log.Infof("suspending analysis %s (external %s) on operator %s: it is past its planned end date",
 			analysis.ID, analysis.ExternalID, client.Name())
 		var se *operatorclient.HTTPStatusError
@@ -296,6 +299,59 @@ func (w *Worker) suspendInstead(ctx context.Context, analysis *db.Analysis, clie
 		if err != nil {
 			log.Errorf("suspending expired analysis %s on operator %s failed; this usually means the operator "+
 				"is unreachable. Will retry next sweep: %v", analysis.ID, client.Name(), err)
+		}
+	}
+	return true
+}
+
+// holdResume keeps user traffic from resuming an analysis the sweep is about
+// to suspend at its time limit, reporting whether the suspend should go ahead.
+// A failure the next sweep may not fix, such as an operator without holds or
+// one refusing the request, still suspends: without the hold, this sweep
+// suspends the analysis again whenever traffic resumes it.
+func (w *Worker) holdResume(ctx context.Context, analysis *db.Analysis, client *operatorclient.Client) bool {
+	err := client.HoldResume(ctx, analysis.ID)
+	var se *operatorclient.HTTPStatusError
+	switch {
+	case err == nil, errors.Is(err, operatorclient.ErrResumeHoldNotSupported):
+		return true
+	case errors.As(err, &se) && se.StatusCode >= 400 && se.StatusCode < 500:
+		log.Warnf("operator %s refused a resume hold on expired analysis %s (status %d); suspending it anyway, "+
+			"so its user's traffic may resume it until the next sweep suspends it again", client.Name(), analysis.ID, se.StatusCode)
+		return true
+	default:
+		log.Errorf("placing a resume hold on expired analysis %s on operator %s failed, so it wasn't suspended; "+
+			"this usually means the operator is unreachable. Will retry next sweep: %v", analysis.ID, client.Name(), err)
+		return false
+	}
+}
+
+// holdSuspendedAtLimit places resume holds on the analyses that were suspended
+// at their time limit before the sweep held them as it suspended them. It
+// reports whether it's done; it isn't until the scheduler knows the operators,
+// which it may not on app-exposer's first sweep.
+func (w *Worker) holdSuspendedAtLimit(ctx context.Context) bool {
+	analyses, err := w.db.ListSuspendedAtTimeLimit(ctx)
+	if err != nil {
+		log.Errorf("listing analyses suspended at their time limit to hold them failed; will retry next sweep: %v", err)
+		return false
+	}
+	for i := range analyses {
+		analysis := &analyses[i]
+		client, err := w.scheduler.FindAnalysis(ctx, analysis.ID)
+		if errors.Is(err, operatorclient.ErrNoOperators) {
+			log.Infof("no operators are registered yet, so holding analyses suspended at their time limit waits for the next sweep")
+			return false
+		}
+		if err != nil || client == nil {
+			log.Warnf("couldn't find analysis %s, suspended at its time limit, to hold it, so its user's traffic can resume it "+
+				"until the sweep suspends it again. This usually means its operator is unreachable or it has ended: %v", analysis.ID, err)
+			continue
+		}
+		err = client.HoldResume(ctx, analysis.ID)
+		if err != nil && !errors.Is(err, operatorclient.ErrResumeHoldNotSupported) {
+			log.Warnf("holding analysis %s, suspended at its time limit, on operator %s failed, so its user's traffic can resume it "+
+				"until the sweep suspends it again. This usually means the operator is unreachable: %v", analysis.ID, client.Name(), err)
 		}
 	}
 	return true
