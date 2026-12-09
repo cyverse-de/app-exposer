@@ -65,6 +65,10 @@ const (
 	// the sweep saves its outputs and ends it: from its planned end date if it
 	// was suspended at its time limit, or from when it was suspended otherwise.
 	DefaultSuspendRetention = 7 * 24 * time.Hour
+
+	// atLimitRetryInterval paces passes that hold analyses suspended at their
+	// time limit before holds existed, while some can't be held yet.
+	atLimitRetryInterval = 5 * time.Minute
 )
 
 // completedMessage is recorded against an analysis that the DE marks Completed
@@ -105,8 +109,10 @@ type Worker struct {
 	retries            *retryTracker
 
 	// atLimitHeld is set once the analyses suspended at their time limit
-	// before resume holds existed have been held. Only the sweep touches it.
-	atLimitHeld bool
+	// before resume holds existed have been held, and atLimitRetryAt is when
+	// an incomplete pass may run again. Only the sweep touches them.
+	atLimitHeld    bool
+	atLimitRetryAt time.Time
 }
 
 // New creates a Worker. The scheduler is used both to find which cluster is
@@ -204,8 +210,9 @@ func (w *Worker) sweep(ctx context.Context) {
 	}()
 
 	w.repairRuntime(ctx)
-	if !w.atLimitHeld {
+	if !w.atLimitHeld && !time.Now().Before(w.atLimitRetryAt) {
 		w.atLimitHeld = w.holdSuspendedAtLimit(ctx)
+		w.atLimitRetryAt = time.Now().Add(atLimitRetryInterval)
 	}
 	terminated := w.terminateExpired(ctx)
 	terminated = append(terminated, w.terminateSuspended(ctx)...)

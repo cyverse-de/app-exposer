@@ -196,7 +196,8 @@ func TestHoldSuspendedAtLimit(t *testing.T) {
 		wantHold  bool
 	}{
 		{"held on its operator", true, true, true, true, true},
-		{"operator without holds is skipped", true, true, false, true, false},
+		// The operator may not be upgraded yet.
+		{"operator without holds is retried", true, true, false, false, false},
 		{"gone from every cluster is skipped", true, false, true, true, false},
 		// app-exposer's first sweep can run before the reconciler registers operators.
 		{"no operators yet waits for the next sweep", false, true, true, false, false},

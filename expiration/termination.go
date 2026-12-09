@@ -328,14 +328,17 @@ func (w *Worker) holdResume(ctx context.Context, analysis *db.Analysis, client *
 
 // holdSuspendedAtLimit places resume holds on the analyses that were suspended
 // at their time limit before the sweep held them as it suspended them. It
-// reports whether it's done; it isn't until the scheduler knows the operators,
-// which it may not on app-exposer's first sweep.
+// reports whether every one is held or gone. It isn't done while the scheduler
+// doesn't know the operators yet, as on app-exposer's first sweep, or while an
+// analysis's operator can't be reached or predates holds, as when app-exposer
+// is upgraded first.
 func (w *Worker) holdSuspendedAtLimit(ctx context.Context) bool {
 	analyses, err := w.db.ListSuspendedAtTimeLimit(ctx)
 	if err != nil {
 		log.Errorf("listing analyses suspended at their time limit to hold them failed; will retry next sweep: %v", err)
 		return false
 	}
+	done := true
 	for i := range analyses {
 		analysis := &analyses[i]
 		client, err := w.scheduler.FindAnalysis(ctx, analysis.ID)
@@ -343,18 +346,24 @@ func (w *Worker) holdSuspendedAtLimit(ctx context.Context) bool {
 			log.Infof("no operators are registered yet, so holding analyses suspended at their time limit waits for the next sweep")
 			return false
 		}
-		if err != nil || client == nil {
+		if err != nil {
 			log.Warnf("couldn't find analysis %s, suspended at its time limit, to hold it, so its user's traffic can resume it "+
-				"until the sweep suspends it again. This usually means its operator is unreachable or it has ended: %v", analysis.ID, err)
+				"until the sweep suspends it again; will retry in %s. This usually means its operator is unreachable: %v",
+				analysis.ID, atLimitRetryInterval, err)
+			done = false
 			continue
 		}
-		err = client.HoldResume(ctx, analysis.ID)
-		if err != nil && !errors.Is(err, operatorclient.ErrResumeHoldNotSupported) {
+		if client == nil {
+			continue
+		}
+		if err := client.HoldResume(ctx, analysis.ID); err != nil {
 			log.Warnf("holding analysis %s, suspended at its time limit, on operator %s failed, so its user's traffic can resume it "+
-				"until the sweep suspends it again. This usually means the operator is unreachable: %v", analysis.ID, client.Name(), err)
+				"until the sweep suspends it again; will retry in %s. This usually means the operator is unreachable or not "+
+				"yet upgraded to support holds: %v", analysis.ID, client.Name(), atLimitRetryInterval, err)
+			done = false
 		}
 	}
-	return true
+	return done
 }
 
 // extendedSinceListed reports whether the analysis's time limit was extended
