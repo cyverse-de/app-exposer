@@ -308,7 +308,7 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "Conflict",
+                        "description": "The analysis isn't suspended or has reached its time limit",
                         "schema": {
                             "$ref": "#/definitions/common.ErrorResponse"
                         }

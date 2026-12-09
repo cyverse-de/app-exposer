@@ -62,10 +62,15 @@ func TestAdminSuspendResumeHandlers(t *testing.T) {
 			rawDB, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = rawDB.Close() })
+			sqlxDB := sqlx.NewDb(rawDB, "postgres")
+			if tt.action == "resume" {
+				mock.ExpectQuery("SELECT jobs.id").
+					WillReturnRows(sqlmock.NewRows([]string{"id", "planned_end_date"}).AddRow("a-1", time.Now().Add(time.Hour)))
+			}
 			mock.ExpectQuery("SELECT operator_id").
 				WillReturnRows(sqlmock.NewRows([]string{"operator_id"}).AddRow(opID.String()))
 
-			h := &HTTPHandlers{apps: &apps.Apps{DB: sqlx.NewDb(rawDB, "postgres")}, scheduler: sched}
+			h := &HTTPHandlers{apps: &apps.Apps{DB: sqlxDB}, db: db.New(sqlxDB, ""), scheduler: sched}
 			e := echo.New()
 			e.POST("/vice/admin/analyses/:analysis-id/suspend", h.AdminSuspendHandler)
 			e.POST("/vice/admin/analyses/:analysis-id/resume", h.AdminResumeHandler)
@@ -82,7 +87,7 @@ func TestAdminSuspendResumeHandlers(t *testing.T) {
 }
 
 func TestResumeHandlerTimeLimit(t *testing.T) {
-	tests := []struct {
+	limits := []struct {
 		name          string
 		plannedEnd    any
 		wantStatus    int
@@ -92,50 +97,66 @@ func TestResumeHandlerTimeLimit(t *testing.T) {
 		{"past its time limit", time.Now().Add(-time.Minute), http.StatusConflict, false},
 		{"no time limit", nil, http.StatusOK, true},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var forwarded atomic.Bool
-			mux := http.NewServeMux()
-			mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
-				_ = json.NewEncoder(w).Encode(opapi.Info{OperatorKind: opapi.OperatorKindSubstrate, Features: opapi.Features{Suspend: true}})
+	// terrain resumes users' analyses through the admin route, so both need the check.
+	routes := []struct {
+		name  string
+		route string
+		path  string
+		// byExternalID routes look up the analysis ID before routing to the operator.
+		byExternalID bool
+		handler      func(*HTTPHandlers) echo.HandlerFunc
+	}{
+		{"user route", "/vice/:id/resume", "/vice/ext-1/resume", true, func(h *HTTPHandlers) echo.HandlerFunc { return h.ResumeHandler }},
+		{"admin route", "/vice/admin/analyses/:analysis-id/resume", "/vice/admin/analyses/a-1/resume", false, func(h *HTTPHandlers) echo.HandlerFunc { return h.AdminResumeHandler }},
+	}
+	for _, rt := range routes {
+		for _, tt := range limits {
+			t.Run(rt.name+"/"+tt.name, func(t *testing.T) {
+				var forwarded atomic.Bool
+				mux := http.NewServeMux()
+				mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
+					_ = json.NewEncoder(w).Encode(opapi.Info{OperatorKind: opapi.OperatorKindSubstrate, Features: opapi.Features{Suspend: true}})
+				})
+				mux.HandleFunc("POST /v1/analyses/{id}/resume", func(w http.ResponseWriter, _ *http.Request) {
+					forwarded.Store(true)
+					w.WriteHeader(http.StatusAccepted)
+				})
+				srv := httptest.NewServer(mux)
+				t.Cleanup(srv.Close)
+
+				opID := uuid.New()
+				sched := operatorclient.NewScheduler(nil)
+				require.NoError(t, sched.Sync([]operatorclient.OperatorAdminSummary{
+					{ID: opID, OperatorConfig: operatorclient.OperatorConfig{Name: "substrate", URL: srv.URL}},
+				}))
+
+				rawDB, mock, err := sqlmock.New()
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = rawDB.Close() })
+				sqlxDB := sqlx.NewDb(rawDB, "postgres")
+				mock.ExpectQuery("SELECT jobs.id").
+					WillReturnRows(sqlmock.NewRows([]string{"id", "planned_end_date"}).AddRow("a-1", tt.plannedEnd))
+				if tt.wantForwarded {
+					if rt.byExternalID {
+						mock.ExpectQuery("SELECT j.id").
+							WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("a-1"))
+					}
+					mock.ExpectQuery("SELECT operator_id").
+						WillReturnRows(sqlmock.NewRows([]string{"operator_id"}).AddRow(opID.String()))
+				}
+
+				h := &HTTPHandlers{apps: &apps.Apps{DB: sqlxDB}, db: db.New(sqlxDB, ""), scheduler: sched}
+				e := echo.New()
+				e.POST(rt.route, rt.handler(h))
+
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, rt.path, nil))
+
+				assert.Equal(t, tt.wantStatus, rec.Code, rec.Body.String())
+				assert.Equal(t, tt.wantForwarded, forwarded.Load())
+				assert.NoError(t, mock.ExpectationsWereMet())
 			})
-			mux.HandleFunc("POST /v1/analyses/{id}/resume", func(w http.ResponseWriter, _ *http.Request) {
-				forwarded.Store(true)
-				w.WriteHeader(http.StatusAccepted)
-			})
-			srv := httptest.NewServer(mux)
-			t.Cleanup(srv.Close)
-
-			opID := uuid.New()
-			sched := operatorclient.NewScheduler(nil)
-			require.NoError(t, sched.Sync([]operatorclient.OperatorAdminSummary{
-				{ID: opID, OperatorConfig: operatorclient.OperatorConfig{Name: "substrate", URL: srv.URL}},
-			}))
-
-			rawDB, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = rawDB.Close() })
-			sqlxDB := sqlx.NewDb(rawDB, "postgres")
-			mock.ExpectQuery("SELECT jobs.id").
-				WillReturnRows(sqlmock.NewRows([]string{"id", "planned_end_date"}).AddRow("a-1", tt.plannedEnd))
-			if tt.wantForwarded {
-				mock.ExpectQuery("SELECT j.id").
-					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("a-1"))
-				mock.ExpectQuery("SELECT operator_id").
-					WillReturnRows(sqlmock.NewRows([]string{"operator_id"}).AddRow(opID.String()))
-			}
-
-			h := &HTTPHandlers{apps: &apps.Apps{DB: sqlxDB}, db: db.New(sqlxDB, ""), scheduler: sched}
-			e := echo.New()
-			e.POST("/vice/:id/resume", h.ResumeHandler)
-
-			rec := httptest.NewRecorder()
-			e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/vice/ext-1/resume", nil))
-
-			assert.Equal(t, tt.wantStatus, rec.Code, rec.Body.String())
-			assert.Equal(t, tt.wantForwarded, forwarded.Load())
-			assert.NoError(t, mock.ExpectationsWereMet())
-		})
+		}
 	}
 }
 

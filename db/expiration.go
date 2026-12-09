@@ -294,6 +294,20 @@ func (d *Database) GetAnalysisByExternalID(ctx context.Context, externalID const
 	return &analysis, nil
 }
 
+// GetAnalysisByID returns the analysis with the given ID, or sql.ErrNoRows when
+// there is none.
+func (d *Database) GetAnalysisByID(ctx context.Context, analysisID constants.AnalysisID) (*Analysis, error) {
+	const query = analysisColumns + `
+		 WHERE jobs.id = $1
+	`
+	var analysis Analysis
+	if err := d.db.GetContext(ctx, &analysis, query, analysisID); err != nil {
+		return nil, err
+	}
+	analysis.localizeTimestamps()
+	return &analysis, nil
+}
+
 // IsInteractive reports whether any of the analysis's steps is a VICE
 // (Interactive) step. An analysis the DE has no record of is not interactive.
 func (d *Database) IsInteractive(ctx context.Context, analysisID constants.AnalysisID) (bool, error) {

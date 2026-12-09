@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cyverse-de/app-exposer/constants"
+	"github.com/cyverse-de/app-exposer/db"
 	opapi "github.com/cyverse-de/app-exposer/operatorapi/v1"
 	"github.com/cyverse-de/app-exposer/operatorclient"
 	"github.com/labstack/echo/v4"
@@ -25,7 +26,7 @@ func resumeAction(ctx context.Context, client *operatorclient.Client, analysisID
 }
 
 // SuspendHandler checkpoints a running VICE analysis so it stops using compute.
-// The DE still reports it Running; resuming restores it where it left off.
+// The DE reports it Suspended; resuming restores it where it left off.
 //
 //	@ID				suspend
 //	@Summary		Suspends a VICE analysis
@@ -59,19 +60,28 @@ func (h *HTTPHandlers) SuspendHandler(c echo.Context) error {
 //	@Failure		500	{object}	common.ErrorResponse
 //	@Router			/vice/{id}/resume [post]
 func (h *HTTPHandlers) ResumeHandler(c echo.Context) error {
-	ctx := c.Request().Context()
 	externalID := constants.ExternalID(c.Param("id"))
-	a, err := h.db.GetAnalysisByExternalID(ctx, externalID)
+	a, err := h.db.GetAnalysisByExternalID(c.Request().Context(), externalID)
+	if err := refuseResumePastTimeLimit(a, err, "external ID "+string(externalID)); err != nil {
+		return err
+	}
+	return h.routeOperatorAction(c, resumeAction)
+}
+
+// refuseResumePastTimeLimit returns the error a resume request gets when the
+// analysis is past its time limit or can't be looked up. A missing analysis
+// passes, so the operator routing that follows reports it.
+func refuseResumePastTimeLimit(a *db.Analysis, err error, desc string) error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		// routeOperatorAction reports the missing analysis.
+		return nil
 	case err != nil:
-		log.Errorf("error looking up analysis for external ID %s; the database may be unreachable: %v", externalID, err)
+		log.Errorf("error looking up analysis for %s; the database may be unreachable: %v", desc, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to look up analysis")
 	case a.PlannedEndDate != nil && !a.PlannedEndDate.After(time.Now()):
 		return echo.NewHTTPError(http.StatusConflict, "the analysis has reached its time limit; extend the time limit to resume it")
 	}
-	return h.routeOperatorAction(c, resumeAction)
+	return nil
 }
 
 // AdminSuspendHandler suspends an analysis by analysis ID, without user
@@ -92,7 +102,8 @@ func (h *HTTPHandlers) AdminSuspendHandler(c echo.Context) error {
 }
 
 // AdminResumeHandler resumes an analysis by analysis ID, without user
-// information.
+// information. Like ResumeHandler, it refuses an analysis past its time limit;
+// terrain resumes users' analyses through this route.
 //
 //	@ID				admin-resume
 //	@Summary		Resumes a suspended VICE analysis
@@ -100,11 +111,16 @@ func (h *HTTPHandlers) AdminSuspendHandler(c echo.Context) error {
 //	@Param			analysis-id	path	string	true	"Analysis ID"
 //	@Success		200
 //	@Failure		404	{object}	common.ErrorResponse
-//	@Failure		409	{object}	common.ErrorResponse
+//	@Failure		409	{object}	common.ErrorResponse	"The analysis isn't suspended or has reached its time limit"
 //	@Failure		501	{object}	common.ErrorResponse
 //	@Failure		500	{object}	common.ErrorResponse
 //	@Router			/vice/admin/analyses/{analysis-id}/resume [post]
 func (h *HTTPHandlers) AdminResumeHandler(c echo.Context) error {
+	analysisID := constants.AnalysisID(c.Param(constants.AnalysisIDLabel))
+	a, err := h.db.GetAnalysisByID(c.Request().Context(), analysisID)
+	if err := refuseResumePastTimeLimit(a, err, "analysis ID "+string(analysisID)); err != nil {
+		return err
+	}
 	return h.routeAdminOperatorAction(c, resumeAction)
 }
 
