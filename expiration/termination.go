@@ -18,6 +18,12 @@ import (
 // admin deleting the operator row.
 const terminationGracePeriod = 24 * time.Hour
 
+// suspendGracePeriod bounds how long after its planned end date an expired
+// analysis may keep running while suspending it fails. Past it the analysis is
+// terminated instead, so a broken suspend can't hold compute for the whole of
+// suspend retention.
+const suspendGracePeriod = time.Hour
+
 // terminateExpired terminates the analyses that have run past their planned end
 // date, and reconciles the ones that are already gone. It returns the analyses
 // whose owners are owed a termination notice, which the sweep sends afterwards:
@@ -230,7 +236,9 @@ const (
 
 // decideExpiry chooses how to handle an expired analysis on a suspend-capable
 // operator. Within retention after its planned end date it is kept suspended;
-// after that it is terminated whatever its state. Once the DE records it as
+// after that it is terminated whatever its state. One still running more than
+// suspendGracePeriod after its planned end date is terminated too, since the
+// sweep has been failing to suspend it. Once the DE records it as
 // Suspended, terminateSuspended applies the same retention. Retention runs from the
 // planned end date, not from the latest suspend, so resuming and re-suspending
 // an expired analysis can't extend it. States with nothing worth preserving
@@ -243,6 +251,9 @@ func decideExpiry(a *opapi.Analysis, plannedEnd *time.Time, retention time.Durat
 	case opapi.StateSuspended, opapi.StateSuspending:
 		return actionWait
 	case opapi.StateRunning, opapi.StateResuming:
+		if !now.Before(plannedEnd.Add(suspendGracePeriod)) {
+			return actionTerminate
+		}
 		return actionSuspend
 	default:
 		return actionTerminate
@@ -253,7 +264,8 @@ func decideExpiry(a *opapi.Analysis, plannedEnd *time.Time, retention time.Durat
 // reporting whether it did so. It returns false, leaving the analysis to
 // terminate, when the operator can't suspend it or its retention has run out.
 // Transient failures return true, so the next sweep retries; they can't delay
-// a termination past retention, because decideExpiry runs first next time.
+// a termination past suspendGracePeriod, because decideExpiry runs first next
+// time.
 func (w *Worker) suspendInstead(ctx context.Context, analysis *db.Analysis, client *operatorclient.Client) bool {
 	info, err := client.Info(ctx)
 	if err != nil {
@@ -277,6 +289,13 @@ func (w *Worker) suspendInstead(ctx context.Context, analysis *db.Analysis, clie
 
 	switch decideExpiry(a, analysis.PlannedEndDate, w.suspendRetention, time.Now()) {
 	case actionTerminate:
+		if a.State == opapi.StateRunning || a.State == opapi.StateResuming {
+			log.Warnf("ending expired analysis %s in state %s rather than suspending it (planned end %v, suspend "+
+				"grace %s, suspend retention %s); this usually means suspending it kept failing, or its operator "+
+				"doesn't hold resumes and its user's traffic resumed it", analysis.ID, a.State,
+				analysis.PlannedEndDate, suspendGracePeriod, w.suspendRetention)
+			return false
+		}
 		log.Infof("ending expired analysis %s in state %s (planned end %v, suspend retention %s)",
 			analysis.ID, a.State, analysis.PlannedEndDate, w.suspendRetention)
 		return false

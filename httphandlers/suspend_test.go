@@ -90,12 +90,15 @@ func TestResumeHandlerTimeLimit(t *testing.T) {
 	limits := []struct {
 		name          string
 		plannedEnd    any
+		paused        bool
 		wantStatus    int
 		wantForwarded bool
 	}{
-		{"within its time limit", time.Now().Add(time.Hour), http.StatusOK, true},
-		{"past its time limit", time.Now().Add(-time.Minute), http.StatusConflict, false},
-		{"no time limit", nil, http.StatusOK, true},
+		{"within its time limit", time.Now().Add(time.Hour), false, http.StatusOK, true},
+		{"past its time limit", time.Now().Add(-time.Minute), false, http.StatusConflict, false},
+		{"no time limit", nil, false, http.StatusOK, true},
+		// A paused limit's planned end date is stale until the resume moves it.
+		{"paused past its old end date", time.Now().Add(-time.Hour), true, http.StatusOK, true},
 	}
 	// terrain resumes users' analyses through the admin route, so both need the check.
 	routes := []struct {
@@ -135,7 +138,7 @@ func TestResumeHandlerTimeLimit(t *testing.T) {
 				t.Cleanup(func() { _ = rawDB.Close() })
 				sqlxDB := sqlx.NewDb(rawDB, "postgres")
 				mock.ExpectQuery("SELECT jobs.id").
-					WillReturnRows(sqlmock.NewRows([]string{"id", "planned_end_date"}).AddRow("a-1", tt.plannedEnd))
+					WillReturnRows(sqlmock.NewRows([]string{"id", "planned_end_date", "time_limit_paused"}).AddRow("a-1", tt.plannedEnd, tt.paused))
 				if tt.wantForwarded {
 					if rt.byExternalID {
 						mock.ExpectQuery("SELECT j.id").
@@ -182,4 +185,54 @@ func TestOperatorHTTPError(t *testing.T) {
 		})
 	}
 	assert.NoError(t, operatorHTTPError(nil))
+}
+
+func TestResumeIfSuspended(t *testing.T) {
+	tests := []struct {
+		name        string
+		states      []opapi.AnalysisState
+		wantResumed bool
+	}{
+		{"already suspended", []opapi.AnalysisState{opapi.StateSuspended}, true},
+		{"suspend lands after the extension", []opapi.AnalysisState{opapi.StateRunning, opapi.StateSuspending, opapi.StateSuspended}, true},
+		{"stopping", []opapi.AnalysisState{opapi.StateStopping}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				calls   atomic.Int32
+				resumed atomic.Bool
+			)
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(opapi.Info{OperatorKind: opapi.OperatorKindSubstrate, Features: opapi.Features{Suspend: true}})
+			})
+			mux.HandleFunc("GET /v1/analyses/{id}", func(w http.ResponseWriter, r *http.Request) {
+				i := min(int(calls.Add(1))-1, len(tt.states)-1)
+				_ = json.NewEncoder(w).Encode(opapi.Analysis{AnalysisID: opapi.AnalysisID(r.PathValue("id")), State: tt.states[i]})
+			})
+			mux.HandleFunc("POST /v1/analyses/{id}/resume", func(w http.ResponseWriter, _ *http.Request) {
+				resumed.Store(true)
+				w.WriteHeader(http.StatusAccepted)
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+
+			opID := uuid.New()
+			sched := operatorclient.NewScheduler(nil)
+			require.NoError(t, sched.Sync([]operatorclient.OperatorAdminSummary{
+				{ID: opID, OperatorConfig: operatorclient.OperatorConfig{Name: "substrate", URL: srv.URL}},
+			}))
+			rawDB, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = rawDB.Close() })
+			mock.ExpectQuery("SELECT operator_id").
+				WillReturnRows(sqlmock.NewRows([]string{"operator_id"}).AddRow(opID.String()))
+
+			h := &HTTPHandlers{apps: &apps.Apps{DB: sqlx.NewDb(rawDB, "postgres")}, scheduler: sched}
+			h.resumeIfSuspended(t.Context(), "a-1")
+
+			assert.Equal(t, tt.wantResumed, resumed.Load())
+		})
+	}
 }

@@ -117,12 +117,19 @@ const (
 	// suspendedPastRetentionQuery finds suspended analyses kept as long as they
 	// may be. One suspended with time left on its limit is kept from when it
 	// was suspended; one suspended at its limit is kept from its planned end
-	// date, so resuming and re-suspending it can't extend it.
+	// date, so resuming and re-suspending it can't extend it. When the column
+	// that applies is missing, the others stand in, so no suspended analysis
+	// is kept forever.
 	suspendedPastRetentionQuery = analysisColumns + `
 		 WHERE jobs.status = $1
-		   AND CASE WHEN jobs.time_limit_remaining IS NULL THEN jobs.planned_end_date
-		            ELSE jobs.suspended_at
-		       END <= $2::timestamp
+		   AND COALESCE(
+		           CASE WHEN jobs.time_limit_remaining IS NULL THEN jobs.planned_end_date
+		                ELSE jobs.suspended_at
+		           END,
+		           jobs.suspended_at,
+		           jobs.planned_end_date,
+		           jobs.start_date
+		       ) <= $2::timestamp
 	`
 
 	// suspendedAtLimitQuery finds analyses suspended at their time limit:

@@ -19,7 +19,8 @@ import (
 func TestDecideExpiry(t *testing.T) {
 	now := time.Now()
 	retention := 24 * time.Hour
-	recently := now.Add(-time.Hour)
+	recently := now.Add(-time.Minute)
+	pastGrace := now.Add(-suspendGracePeriod - time.Minute)
 	longAgo := now.Add(-retention - time.Minute)
 
 	tests := []struct {
@@ -32,6 +33,9 @@ func TestDecideExpiry(t *testing.T) {
 		{"resuming is suspended again", opapi.StateResuming, &recently, actionSuspend},
 		{"suspending waits", opapi.StateSuspending, &recently, actionWait},
 		{"suspended within retention waits", opapi.StateSuspended, &recently, actionWait},
+		{"running past the suspend grace terminates", opapi.StateRunning, &pastGrace, actionTerminate},
+		{"resuming past the suspend grace terminates", opapi.StateResuming, &pastGrace, actionTerminate},
+		{"suspended past the suspend grace waits", opapi.StateSuspended, &pastGrace, actionWait},
 		{"suspended past retention terminates", opapi.StateSuspended, &longAgo, actionTerminate},
 		{"resumed past retention terminates", opapi.StateResuming, &longAgo, actionTerminate},
 		{"running past retention terminates", opapi.StateRunning, &longAgo, actionTerminate},

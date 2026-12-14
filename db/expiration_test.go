@@ -248,11 +248,12 @@ func TestListAnalysesMissingRuntimeExcludesBatchAnalyses(t *testing.T) {
 
 // TestListSuspendedPastRetentionMeasuresFromTheRightStart pins where retention
 // starts: the planned end date for an analysis suspended at its time limit, and
-// the suspension for one whose limit is paused.
+// the suspension for one whose limit is paused, with the other dates standing
+// in when that one is missing.
 func TestListSuspendedPastRetentionMeasuresFromTheRightStart(t *testing.T) {
 	database, mock := newRegexpTestDB(t)
 
-	mock.ExpectQuery(`jobs\.status = \$1[\s\S]*CASE WHEN jobs\.time_limit_remaining IS NULL THEN jobs\.planned_end_date\s+ELSE jobs\.suspended_at\s+END <= \$2::timestamp`).
+	mock.ExpectQuery(`jobs\.status = \$1[\s\S]*COALESCE\(\s*CASE WHEN jobs\.time_limit_remaining IS NULL THEN jobs\.planned_end_date\s+ELSE jobs\.suspended_at\s+END,\s*jobs\.suspended_at,\s*jobs\.planned_end_date,\s*jobs\.start_date\s*\) <= \$2::timestamp`).
 		WithArgs(suspendedStatus, sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 

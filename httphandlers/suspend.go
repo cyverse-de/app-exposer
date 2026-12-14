@@ -70,7 +70,8 @@ func (h *HTTPHandlers) ResumeHandler(c echo.Context) error {
 
 // refuseResumePastTimeLimit returns the error a resume request gets when the
 // analysis is past its time limit or can't be looked up. A missing analysis
-// passes, so the operator routing that follows reports it.
+// passes, so the operator routing that follows reports it. So does one whose
+// limit is paused: its planned end date only moves forward on resume.
 func refuseResumePastTimeLimit(a *db.Analysis, err error, desc string) error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -78,6 +79,8 @@ func refuseResumePastTimeLimit(a *db.Analysis, err error, desc string) error {
 	case err != nil:
 		log.Errorf("error looking up analysis for %s; the database may be unreachable: %v", desc, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to look up analysis")
+	case a.TimeLimitPaused:
+		return nil
 	case a.PlannedEndDate != nil && !a.PlannedEndDate.After(time.Now()):
 		return echo.NewHTTPError(http.StatusConflict, "the analysis has reached its time limit; extend the time limit to resume it")
 	}
@@ -129,6 +132,9 @@ func (h *HTTPHandlers) AdminResumeHandler(c echo.Context) error {
 const (
 	resumeAfterExtensionTimeout = 2 * time.Minute
 	suspendSettlePollInterval   = 2 * time.Second
+	// suspendStartWindow is how long a running analysis is watched for a
+	// suspend that the sweep decided on before the extension landed.
+	suspendStartWindow = 15 * time.Second
 )
 
 // resumeAfterExtension resumes an analysis that the expiration sweep
@@ -163,7 +169,10 @@ func (h *HTTPHandlers) resumeIfSuspended(ctx context.Context, analysisID constan
 	}
 
 	// A suspend that the sweep started may still be in flight; resuming
-	// before it settles would be rejected.
+	// before it settles would be rejected. One the sweep decided on just
+	// before the extension may not have reached the operator yet, so a running
+	// analysis is watched briefly too.
+	runningDeadline := time.Now().Add(suspendStartWindow)
 	for {
 		a, err := client.GetAnalysis(ctx, analysisID)
 		if err != nil {
@@ -176,15 +185,30 @@ func (h *HTTPHandlers) resumeIfSuspended(ctx context.Context, analysisID constan
 				log.Warnf("time limit extended for analysis %s, but resuming it on operator %s failed; the user can resume it by hand: %v", analysisID, client.Name(), err)
 			}
 			return
+		case opapi.StateRunning:
+			if time.Now().After(runningDeadline) {
+				return
+			}
+			if !sleepCtx(ctx, suspendSettlePollInterval) {
+				return
+			}
 		case opapi.StateSuspending:
-			select {
-			case <-ctx.Done():
+			if !sleepCtx(ctx, suspendSettlePollInterval) {
 				log.Warnf("time limit extended for analysis %s, but it was still suspending after %s, so it was not resumed; the user can resume it by hand", analysisID, resumeAfterExtensionTimeout)
 				return
-			case <-time.After(suspendSettlePollInterval):
 			}
 		default:
 			return
 		}
+	}
+}
+
+// sleepCtx waits for d, reporting false if ctx ended first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
 	}
 }
