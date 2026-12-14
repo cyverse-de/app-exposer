@@ -41,7 +41,7 @@ func (h *HTTPHandlers) AdminOperatorsHandler(c echo.Context) error {
 	ops, err := h.db.ListOperatorAdminSummaries(ctx)
 	if err != nil {
 		log.Errorf("failed to list operators: %v", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list operators")
 	}
 
 	return c.JSON(http.StatusOK, ops)
@@ -132,7 +132,7 @@ func operatorWriteError(operation string, identifier string, err error) error {
 		return echo.NewHTTPError(http.StatusConflict, "operator with that name or url already exists")
 	}
 	log.Errorf("failed to %s operator %q: %v", operation, identifier, err)
-	return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	return echo.NewHTTPError(http.StatusInternalServerError, "failed to "+operation+" operator")
 }
 
 // CreateOperatorHandler adds a new operator to the database. The response

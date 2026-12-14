@@ -1,11 +1,15 @@
 package httphandlers
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 
 	"github.com/labstack/echo/v4"
+	"github.com/lib/pq"
+	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestValidateOperatorFields covers the present/absent matrix for the
@@ -127,6 +131,29 @@ func TestValidateOperatorFields(t *testing.T) {
 				}
 			} else {
 				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestOperatorWriteError(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+	}{
+		{"unique violation", &pq.Error{Code: "23505", Constraint: "operators_name_key"}, http.StatusConflict},
+		{"other database error", &pq.Error{Code: "42P01", Message: `relation "operators" does not exist`}, http.StatusInternalServerError},
+		{"connection error", errors.New("dial tcp 10.0.0.1:5432: connect: connection refused"), http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var he *echo.HTTPError
+			require.ErrorAs(t, operatorWriteError("insert", "op", tt.err), &he)
+			assert.Equal(t, tt.wantStatus, he.Code)
+			msg := fmt.Sprint(he.Message)
+			for _, leak := range []string{"operators_name_key", "relation", "10.0.0.1"} {
+				assert.NotContains(t, msg, leak)
 			}
 		})
 	}
