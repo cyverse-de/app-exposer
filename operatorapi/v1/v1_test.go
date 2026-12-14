@@ -65,6 +65,30 @@ func TestAnalysisMatches(t *testing.T) {
 	}
 }
 
+// TestAnalysisMatchesUsernameLabel covers the quota, which filters by a
+// username's label value, as vice-operator's listing selects on.
+func TestAnalysisMatchesUsernameLabel(t *testing.T) {
+	tests := []struct {
+		username string
+		filter   string
+		want     bool
+	}{
+		{"Jane.Doe", "jane-doe", true},
+		{"Jane.Doe", "Jane.Doe", true},
+		{"jane.doe", "jane-doe", true},
+		{"_jane", "u-xxx-jane", true},
+		{"jane.doe", "john-doe", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.username+"/"+tt.filter, func(t *testing.T) {
+			a := Analysis{Username: tt.username}
+			if got := a.Matches(map[string]string{FilterUsername: tt.filter}); got != tt.want {
+				t.Errorf("Matches(username=%q) = %v, want %v", tt.filter, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestAnalysisStatePredicates(t *testing.T) {
 	tests := []struct {
 		state         AnalysisState

@@ -1,5 +1,7 @@
 package v1
 
+import "github.com/cyverse-de/app-exposer/common"
+
 // Route paths relative to PathPrefix, in Echo syntax. Servers register these
 // and clients build URLs from them, so both sides share one spelling.
 const (
@@ -57,6 +59,8 @@ const (
 
 // Matches reports whether a satisfies every filter in filters, keyed by the
 // Filter* names. Unknown keys never match, so a typo cannot widen a query.
+// Usernames compare in their k8s label form, the form vice-operator selects
+// on, so callers can pass either the username or its label value.
 func (a *Analysis) Matches(filters map[string]string) bool {
 	for k, want := range filters {
 		var got string
@@ -66,7 +70,7 @@ func (a *Analysis) Matches(filters map[string]string) bool {
 		case FilterExternalID:
 			got = string(a.ExternalID)
 		case FilterUsername:
-			got = a.Username
+			got, want = common.LabelValueString(a.Username), common.LabelValueString(want)
 		case FilterUserID:
 			got = a.UserID
 		case FilterAppID:
