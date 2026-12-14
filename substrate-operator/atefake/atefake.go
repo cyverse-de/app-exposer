@@ -27,6 +27,14 @@ type Control struct {
 	policies  map[string]*ateapi.EgressPolicy
 	workers   []*ateapi.Worker
 	policyErr error
+	actorErr  error
+}
+
+// FailActors makes CreateActor return err; nil restores it.
+func (f *Control) FailActors(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.actorErr = err
 }
 
 // FailEgressPolicies makes CreateActorEgressPolicy return err; nil restores it.
@@ -164,6 +172,9 @@ func (f *Control) CreateActorEgressPolicy(_ context.Context, r *ateapi.CreateAct
 func (f *Control) CreateActor(_ context.Context, r *ateapi.CreateActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.actorErr != nil {
+		return nil, f.actorErr
+	}
 	a := proto.CloneOf(r.GetActor())
 	k := key(a.GetMetadata().GetAtespace(), a.GetMetadata().GetName())
 	if _, ok := f.actors[k]; ok {

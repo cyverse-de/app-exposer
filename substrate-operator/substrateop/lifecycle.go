@@ -65,6 +65,7 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	}
 	tmpl := o.actorTemplate(&spec, rec)
 	_, err = o.ate.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: tmpl})
+	tmplCreated := err == nil
 	switch {
 	case status.Code(err) == codes.AlreadyExists:
 		if err := o.checkRetriedTemplate(ctx, tmpl); err != nil {
@@ -77,6 +78,9 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	// a partial launch left behind.
 	if err := o.store.Put(ctx, rec); err != nil {
 		log.Errorf("launch of analysis %s could not store its record; this usually means the operator lacks RBAC on ConfigMaps: %v", rec.AnalysisID, err)
+		if tmplCreated {
+			o.undoTemplate(ctx, rec)
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "storing the analysis record failed; see operator logs")
 	}
 	ref := actorRef(rec)
@@ -86,6 +90,10 @@ func (o *Operator) HandleLaunch(c echo.Context) error {
 	}})
 	created := err == nil
 	if err := ignoreExists(actor, err); err != nil {
+		// A failed launch usually sends app-exposer to another operator, and
+		// nothing deletes what this one left, so it's undone here unless an
+		// earlier attempt's actor exists and may be in use.
+		o.undoLaunchWithoutActor(ctx, rec)
 		return ateError(err, "creating the actor")
 	}
 	// Substrate refuses all egress from an actor without a policy, which is
@@ -147,6 +155,28 @@ func templateSettings(t *ateapi.ActorTemplate) *ateapi.ActorTemplate {
 	s := proto.CloneOf(t)
 	s.Metadata, s.Status = nil, nil
 	return s
+}
+
+// undoLaunchWithoutActor undoes a failed launch whose actor doesn't exist.
+// One that does exist, or can't be checked, is left for a delete.
+func (o *Operator) undoLaunchWithoutActor(ctx context.Context, rec *store.Record) {
+	_, err := o.ate.GetActor(ctx, &ateapi.GetActorRequest{Actor: actorRef(rec)})
+	if status.Code(err) != codes.NotFound {
+		return
+	}
+	o.undoLaunch(ctx, rec.AnalysisID)
+}
+
+// undoTemplate deletes the template of a launch that failed before storing
+// its record, since no delete could find it afterwards.
+func (o *Operator) undoTemplate(ctx context.Context, rec *store.Record) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.cfg.ResumeTimeout)
+	defer cancel()
+	if err := ignoreNotFound(o.ate.DeleteActorTemplate(ctx, &ateapi.DeleteActorTemplateRequest{
+		ActorTemplate: &ateapi.ObjectRef{Atespace: rec.Atespace, Name: rec.Template},
+	})); err != nil {
+		log.Errorf("cleaning up the template of failed launch %s failed, so template %s/%s is left behind; this usually means Substrate is unavailable, and it must be deleted by hand: %v", rec.AnalysisID, rec.Atespace, rec.Template, err)
+	}
 }
 
 // undoLaunch deletes what a failed launch left, even if the request is gone.
