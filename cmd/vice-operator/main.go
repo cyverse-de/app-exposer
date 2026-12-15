@@ -165,8 +165,8 @@ func main() {
 	flag.StringVar(&stateHMACSecret, "state-hmac-secret", "", "Shared HMAC secret for signing the vice-proxy OAuth state parameter (or STATE_HMAC_SECRET env var); must be stable across operator restarts")
 	flag.StringVar(&apiSubdomain, "api-subdomain", "vice-api", "Subdomain prefix for the vice-operator API HTTPRoute; combined with --vice-base-url host to form the full hostname")
 	flag.StringVar(&apiServiceName, "api-service-name", "vice-operator", "K8s Service name for the vice-operator API HTTPRoute backend")
-	flag.StringVar(&serviceCIDR, "service-cidr", "", "Cluster service CIDR to block in egress (auto-detected from kubernetes API server if empty)")
-	flag.Var(&blockedCIDRs, "blocked-cidr", "Additional CIDRs to block in egress (repeatable)")
+	flag.StringVar(&serviceCIDR, "service-cidr", "", "Extra CIDR to block in egress; the private ranges are always blocked, so this is only needed for a service CIDR outside them")
+	flag.Var(&blockedCIDRs, "blocked-cidr", "CIDR to block in egress in addition to the private ranges, such as a site database or message broker on a public address (repeatable)")
 	flag.Var(&egressPodExceptions, "egress-pod-exception", "Pod selector label (key=value) to allow egress to (repeatable)")
 	flag.Var(&egressHostExceptions, "egress-host-exception", "Hostname or IP that analyses should be able to reach; resolved to IPs at startup (repeatable)")
 	flag.Var(&egressCIDRExceptions, "egress-cidr-exception", "CIDR (e.g. 10.0.0.0/8) that analyses should be able to reach (repeatable)")
@@ -416,10 +416,9 @@ func main() {
 		return operator.EnsureCORSMiddleware(ctx, clientset, namespace)
 	})
 
-	// Build the egress / network-policy configuration from flags. Auto-
-	// detects service CIDR, parses pod and ingress exceptions, resolves
-	// Keycloak / host-exception CIDRs.
-	egressConfig, err := buildEgressConfig(context.Background(), clientset, egressInputs{
+	// Build the egress / network-policy configuration from flags: blocked
+	// ranges, pod and ingress exceptions, and Keycloak / host-exception CIDRs.
+	egressConfig, err := buildEgressConfig(egressInputs{
 		namespace:             namespace,
 		serviceCIDR:           serviceCIDR,
 		blockedCIDRs:          blockedCIDRs,

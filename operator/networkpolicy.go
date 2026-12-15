@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"strings"
 
 	"github.com/cyverse-de/app-exposer/constants"
 	apiv1 "k8s.io/api/core/v1"
@@ -16,28 +15,17 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// DetectServiceCIDR approximates the cluster service CIDR by deriving a broad
-// /8 range from the kubernetes API server ClusterIP's first octet (e.g.
-// 10.42.0.1 → 10.0.0.0/8). This is intentionally conservative to ensure all
-// service IPs are blocked. Use --service-cidr for a precise CIDR if the /8
-// blocks legitimate traffic (e.g. pod or node IPs in the same range).
-func DetectServiceCIDR(ctx context.Context, clientset kubernetes.Interface) (string, error) {
-	svc, err := clientset.CoreV1().Services("default").Get(ctx, "kubernetes", metav1.GetOptions{})
-	if err != nil {
-		return "", fmt.Errorf("getting kubernetes service for CIDR detection: %w", err)
-	}
-
-	ip := svc.Spec.ClusterIP
-	if ip == "" || ip == "None" {
-		return "", errors.New("kubernetes service has no ClusterIP")
-	}
-
-	firstOctet, _, ok := strings.Cut(ip, ".")
-	if !ok {
-		return "", fmt.Errorf("unexpected ClusterIP format: %s", ip)
-	}
-	cidr := firstOctet + ".0.0.0/8"
-	return cidr, nil
+// PrivateCIDRs are excluded from analysis egress even when internet access
+// is on: private, shared (CGNAT) and link-local ranges. They cover the
+// cluster's pods, nodes and other in-house hosts, and the 169.254.169.254
+// cloud metadata service that hands out node credentials. Exceptions
+// (AllowedCIDRs, PodExceptions) are separate allow rules, so they still apply.
+var PrivateCIDRs = []string{
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"100.64.0.0/10",
+	"169.254.0.0/16",
 }
 
 // IngressException identifies a cross-namespace ingress source by its
@@ -64,7 +52,7 @@ type NetworkPolicyConfig struct {
 	Namespace         string
 	OperatorLabels    map[string]string // Pod selector labels for the operator itself.
 	ServiceCIDR       string
-	BlockedCIDRs      []string            // CIDRs to block in egress (in addition to ServiceCIDR).
+	BlockedCIDRs      []string            // CIDRs to block in egress, in addition to ServiceCIDR; normally PrivateCIDRs plus site hosts.
 	AllowedCIDRs      []string            // Explicit CIDR exceptions always allowed (e.g. Keycloak IPs).
 	PodExceptions     []map[string]string // Pod selector labels for egress exceptions.
 	IngressExceptions []IngressException  // Cross-namespace ingress sources.

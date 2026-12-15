@@ -241,9 +241,15 @@ The CA bundle only reaches analyses launched through the operator's spec build p
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--vice-base-url` | `https://cyverse.run` | Base URL for VICE; stored in the cluster config secret. |
-| `--service-cidr` | `""` | Cluster service CIDR to block in egress (auto-detected from the kubernetes API server when empty). |
+| `--service-cidr` | `""` | Extra CIDR to block in egress; only needed for a service CIDR outside the private ranges. |
+| `--blocked-cidr` | none | CIDR to block in egress in addition to the private ranges, such as a site database or message broker on a public address (repeatable). |
+| `--egress-host-exception` | none | Hostname or IP analyses may reach, resolved at startup (repeatable). |
+| `--egress-cidr-exception` | none | CIDR analyses may reach, even inside a blocked range (repeatable). |
+| `--egress-pod-exception` | none | Pod labels (`key=value`) analyses may reach in any namespace, such as an in-cluster ingress controller (repeatable). |
 | `--disable-internet-access` | `false` | Block analysis pods from reaching the public internet; only DNS, explicit host/CIDR exceptions, and pod exceptions are allowed. |
 | `--user-suffix` | `@iplantcollaborative.org` | Domain suffix appended to usernames if not already present. |
+
+With internet access on, analyses can reach any address except the private, shared and link-local ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`) and the `--blocked-cidr` values. That keeps them away from the cluster's pods and nodes, in-house hosts and the cloud metadata service. NetworkPolicy applies after a Service's ClusterIP is translated to a pod IP, so allowing a ClusterIP has no effect; use `--egress-pod-exception` for in-cluster targets.
 
 ### Loading Page
 
