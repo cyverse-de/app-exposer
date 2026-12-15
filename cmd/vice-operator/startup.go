@@ -99,31 +99,23 @@ type egressInputs struct {
 }
 
 // buildEgressConfig parses and validates the flag-derived inputs that
-// drive per-namespace network policies. It auto-detects the service CIDR
-// when one wasn't provided, validates all CIDRs, parses pod and ingress
-// exceptions, and resolves Keycloak / host-exception hostnames to CIDRs.
+// drive per-namespace network policies. It validates all CIDRs, adds the
+// private ranges to the blocked list, parses pod and ingress exceptions, and
+// resolves Keycloak / host-exception hostnames to CIDRs.
 // Returns a fully-validated NetworkPolicyConfig ready for
 // EnsureNamespacePolicies.
-func buildEgressConfig(ctx context.Context, clientset kubernetes.Interface, in egressInputs) (operator.NetworkPolicyConfig, error) {
-	serviceCIDR := in.serviceCIDR
-	if serviceCIDR == "" {
-		detected, err := operator.DetectServiceCIDR(ctx, clientset)
-		if err != nil {
-			return operator.NetworkPolicyConfig{}, fmt.Errorf("auto-detecting service CIDR (set --service-cidr manually): %w", err)
+func buildEgressConfig(in egressInputs) (operator.NetworkPolicyConfig, error) {
+	if in.serviceCIDR != "" {
+		if _, _, err := net.ParseCIDR(in.serviceCIDR); err != nil {
+			return operator.NetworkPolicyConfig{}, fmt.Errorf("invalid service CIDR %q: %w", in.serviceCIDR, err)
 		}
-		serviceCIDR = detected
-		log.Infof("auto-detected service CIDR: %s", serviceCIDR)
-		log.Warnf("auto-detected CIDR uses a /8 prefix; use --service-cidr for a narrower range if needed")
-	}
-
-	if _, _, err := net.ParseCIDR(serviceCIDR); err != nil {
-		return operator.NetworkPolicyConfig{}, fmt.Errorf("invalid service CIDR %q: %w", serviceCIDR, err)
 	}
 	for _, cidr := range in.blockedCIDRs {
 		if _, _, err := net.ParseCIDR(cidr); err != nil {
 			return operator.NetworkPolicyConfig{}, fmt.Errorf("invalid --blocked-cidr %q: %w", cidr, err)
 		}
 	}
+	blockedCIDRs := mergeCIDRs(operator.PrivateCIDRs, in.blockedCIDRs)
 
 	var podExceptions []map[string]string
 	for _, exc := range in.egressPodExceptions {
@@ -213,8 +205,8 @@ func buildEgressConfig(ctx context.Context, clientset kubernetes.Interface, in e
 	cfg := operator.NetworkPolicyConfig{
 		Namespace:         in.namespace,
 		OperatorLabels:    operatorLabels,
-		ServiceCIDR:       serviceCIDR,
-		BlockedCIDRs:      in.blockedCIDRs,
+		ServiceCIDR:       in.serviceCIDR,
+		BlockedCIDRs:      blockedCIDRs,
 		AllowedCIDRs:      allowedCIDRs,
 		PodExceptions:     podExceptions,
 		IngressExceptions: ingressExceptions,
@@ -292,4 +284,19 @@ func buildSwaggerAuthConfig(provider *oidc.Provider, swaggerClientID, swaggerCli
 	}
 	log.Infof("Swagger UI login enabled (client_id=%s)", swaggerClientID)
 	return cfg, nil
+}
+
+// mergeCIDRs concatenates CIDR lists, dropping repeats while keeping order.
+func mergeCIDRs(lists ...[]string) []string {
+	seen := make(map[string]bool)
+	var merged []string
+	for _, list := range lists {
+		for _, cidr := range list {
+			if !seen[cidr] {
+				seen[cidr] = true
+				merged = append(merged, cidr)
+			}
+		}
+	}
+	return merged
 }
